@@ -1,8 +1,13 @@
 {
-  "include_only": [
-    "flutter",
-    "android-cli-plugin",
-    "jvm-languages",
-    "git-pr-workflows"
+  "entries": [
+    {
+      "path": "~/.gemini/config/plugins",
+      "include_only": [
+        "flutter",
+        "android-cli-plugin",
+        "jvm-languages",
+        "git-pr-workflows"
+      ]
+    }
   ]
 }

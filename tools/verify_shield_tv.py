@@ -4,16 +4,34 @@ Adheres to the android_ui_verification skill protocol.
 Performs device calibration, D-pad navigation testing, and UI Automator inspection.
 """
 
-import subprocess
 import os
+import shutil
+import subprocess
 import sys
 import time
 
-ARTIFACTS_DIR = os.path.join(os.path.dirname(__file__), "artifacts")
-PACKAGE_NAME = "com.plezy.plezy"  # Or your fork's package id
+ARTIFACTS_DIR = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "..", ".local_artifacts")
+)
+PACKAGE_NAME = "com.edde746.plezy"
+SHIELD_TARGET = os.environ.get("SHIELD_ADB_TARGET", "192.168.1.179:5555")
+DEFAULT_ADB_PATH = r"C:\Android\Sdk\platform-tools\adb.exe"
 
-def run_adb(args):
-    cmd = ["adb"] + args
+
+def resolve_adb():
+    adb_bin = shutil.which("adb")
+    if adb_bin:
+        return adb_bin
+    if os.path.exists(DEFAULT_ADB_PATH):
+        return DEFAULT_ADB_PATH
+    return "adb"
+
+
+def run_adb(args, use_target=True):
+    cmd = [resolve_adb()]
+    if use_target and SHIELD_TARGET:
+        cmd.extend(["-s", SHIELD_TARGET])
+    cmd.extend(args)
     try:
         res = subprocess.run(cmd, capture_output=True, text=True, check=True)
         return res.stdout.strip()
@@ -21,7 +39,9 @@ def run_adb(args):
         print(f"ADB Error: {e.stderr}")
         return None
     except FileNotFoundError:
-        print("Error: adb executable not found in PATH.")
+        print(
+            f"Error: adb executable not found in PATH or at {DEFAULT_ADB_PATH}."
+        )
         return None
 
 def calibrate_device():
@@ -77,13 +97,18 @@ def capture_screenshot():
 
 def main():
     print("Starting NVIDIA Shield TV UI Verification Suite...\n")
-    devices = run_adb(["devices"])
+    if SHIELD_TARGET:
+        run_adb(["connect", SHIELD_TARGET], use_target=False)
+
+    devices = run_adb(["devices"], use_target=False)
     if not devices:
         sys.exit(1)
 
     print(f"Connected ADB Devices:\n{devices}\n")
     if "device" not in devices.split("\n", 1)[-1]:
-        print("No active ADB devices connected. Connect via 'adb connect <shield-ip>:5555' first.")
+        print(
+            f"No active ADB devices connected. Connect via 'adb connect {SHIELD_TARGET}' first."
+        )
         sys.exit(1)
 
     if calibrate_device():
