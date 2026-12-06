@@ -77,3 +77,6 @@ maestro/**/*.png
 
 server/deploy.sh
 server/Caddyfile
+
+# Local Shield TV diagnostic artifacts & APKs (excluded from upstream sync)
+.local_artifacts/
