@@ -15,32 +15,73 @@ import 'settings_section.dart';
 ///
 /// Kept in a dedicated file so upstream changes to settings screens only ever
 /// touch a single widget reference line.
-class ShieldCustomSettingsSection extends StatelessWidget {
+class ShieldCustomSettingsSection extends StatefulWidget {
   const ShieldCustomSettingsSection({super.key});
+
+  @override
+  State<ShieldCustomSettingsSection> createState() => _ShieldCustomSettingsSectionState();
+}
+
+class _ShieldCustomSettingsSectionState extends State<ShieldCustomSettingsSection> {
+  Map<String, dynamic>? _deviceInfo;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadDeviceInfo();
+  }
+
+  Future<void> _loadDeviceInfo() async {
+    final info = await ShieldOptimizationService.instance.getDeviceInfo(refresh: true);
+    if (mounted && info != null) {
+      setState(() => _deviceInfo = info);
+    }
+  }
+
+  String _formatDeviceSubtitle() {
+    final info = _deviceInfo;
+    if (info == null) {
+      return 'Defaults ON for Android TV (3 GB Shield tuning) and OFF for phones/tablets';
+    }
+    final model = (info['model'] as String? ?? 'Android').trim();
+    final availMb = ((info['availMemBytes'] as int? ?? 0) / (1024 * 1024)).round();
+    final totalMb = ((info['totalMemBytes'] as int? ?? 0) / (1024 * 1024)).round();
+    final isTv = info['isTv'] == true;
+    final profile = isTv ? 'Android TV' : 'Mobile/Tablet';
+    return '$model ($profile) • $availMb / $totalMb MB RAM free';
+  }
 
   @override
   Widget build(BuildContext context) {
     final settings = SettingsService.instance;
+    final canTrimOtherApps = _deviceInfo == null || _deviceInfo!['canTrimOtherApps'] != false;
+
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        SettingsGroup(
-          title: 'NVIDIA Shield TV & Hardware Tuning',
-          children: [
-            ListenableBuilder(
-              listenable: settings.listenableOf(SettingsService.shieldOptimizationEnabled),
-              builder: (context, _) {
-                final enabled = settings.read(SettingsService.shieldOptimizationEnabled);
-                return FocusableSwitchListTile(
+        ListenableBuilder(
+          listenable: settings.listenableOfAll([
+            SettingsService.shieldOptimizationEnabled,
+            SettingsService.shieldMpvQueueTuningEnabled,
+            SettingsService.shieldDemuxerBudgetMb,
+          ]),
+          builder: (context, _) {
+            final enabled = settings.read(SettingsService.shieldOptimizationEnabled);
+            final mpvQueueEnabled = settings.read(SettingsService.shieldMpvQueueTuningEnabled);
+            final demuxerMb = settings.read(SettingsService.shieldDemuxerBudgetMb);
+
+            return SettingsGroup(
+              title: 'NVIDIA Shield TV & Hardware Tuning',
+              children: [
+                FocusableSwitchListTile(
                   secondary: const AppIcon(Symbols.memory_rounded, fill: 1),
                   title: const Text('NVIDIA Shield TV Optimizations'),
-                  subtitle: const Text(
-                    'Applies 4K DoVi/HDR10 frame-queue limits, 0.5x OSD plane, 48MB Skia cap, shader bypass & auto RAM trimmer',
-                  ),
+                  subtitle: Text(_formatDeviceSubtitle()),
                   value: enabled,
                   onChanged: (next) async {
                     await ShieldOptimizationService.instance.setEnabled(settings, next);
+                    await _loadDeviceInfo();
                     if (context.mounted) {
                       showAppSnackBar(
                         context,
@@ -50,32 +91,89 @@ class ShieldCustomSettingsSection extends StatelessWidget {
                       );
                     }
                   },
-                );
-              },
-            ),
-            FocusableListTile(
-              leading: const AppIcon(Symbols.cleaning_services_rounded, fill: 1),
-              title: const Text('Trim Background Memory Now'),
-              subtitle: const Text('Reclaim RAM from inactive background streaming apps'),
-              trailing: const AppIcon(Symbols.play_arrow_rounded, fill: 1),
-              onTap: () async {
-                final report = await ShieldOptimizationService.instance.trimBackgroundMemory();
-                if (context.mounted) {
-                  if (report != null && report['success'] == true) {
-                    final freedMb = ((report['freedBytes'] as int? ?? 0) / (1024 * 1024)).round();
-                    final availMb = ((report['availMem'] as int? ?? 0) / (1024 * 1024)).round();
-                    final killed = report['killedCount'] as int? ?? 0;
-                    showAppSnackBar(
-                      context,
-                      'Trimmed $killed background apps (Freed ~${freedMb}MB, Avail: ${availMb}MB)',
-                    );
-                  } else {
-                    showErrorSnackBar(context, 'Background memory trim unavailable on this platform');
-                  }
-                }
-              },
-            ),
-          ],
+                ),
+                if (enabled) ...[
+                  SettingSwitchTile(
+                    pref: SettingsService.shieldMpvQueueTuningEnabled,
+                    icon: Symbols.tune_rounded,
+                    title: 'MPV Decode Queue & Startup Buffer',
+                    subtitle: '3-frame MediaCodec cap & 1s initial network buffer (#3133)',
+                    onAfterWrite: (_) => ShieldOptimizationService.instance.reconcile(settings),
+                  ),
+                  if (mpvQueueEnabled)
+                    FocusableListTile(
+                      leading: const AppIcon(Symbols.storage_rounded, fill: 1),
+                      title: const Text('Shield Demuxer Buffer Cap'),
+                      subtitle: Text(
+                        demuxerMb <= 48
+                            ? '48 MiB (Strict 3 GB RAM ceiling)'
+                            : '64 MiB (Recommended 4K UHD remux headroom)',
+                      ),
+                      trailing: Text('${demuxerMb <= 48 ? 48 : 64} MiB'),
+                      onTap: () async {
+                        final nextMb = demuxerMb <= 48 ? 64 : 48;
+                        await settings.write(SettingsService.shieldDemuxerBudgetMb, nextMb);
+                        await ShieldOptimizationService.instance.reconcile(settings);
+                      },
+                    ),
+                  SettingSwitchTile(
+                    pref: SettingsService.shieldDisplayOsdTuningEnabled,
+                    icon: Symbols.subtitles_rounded,
+                    title: '0.5x Subtitles, Reduced Effects & Shader Bypass',
+                    subtitle: 'Preserves vo=mediacodec direct overlay for 10-bit DoVi/HDR10',
+                    onAfterWrite: (_) => ShieldOptimizationService.instance.reconcile(settings),
+                  ),
+                  SettingSwitchTile(
+                    pref: SettingsService.shieldSkiaCacheCapEnabled,
+                    icon: Symbols.developer_board_rounded,
+                    title: '48 MiB Skia GPU Cache Cap',
+                    subtitle: 'Prevents 4K UI surface textures from triggering Android LMK kills',
+                    onAfterWrite: (_) => ShieldOptimizationService.instance.reconcile(settings),
+                  ),
+                  if (canTrimOtherApps)
+                    SettingSwitchTile(
+                      pref: SettingsService.shieldAutoRamTrimEnabled,
+                      icon: Symbols.cleaning_services_rounded,
+                      title: 'Auto-Trim Background Streaming Apps',
+                      subtitle: 'Reclaims RAM on playback start while protecting launchers & ABS',
+                      onAfterWrite: (_) => ShieldOptimizationService.instance.reconcile(settings),
+                    ),
+                  if (canTrimOtherApps)
+                    FocusableListTile(
+                      leading: const AppIcon(Symbols.bolt_rounded, fill: 1),
+                      title: const Text('Trim Background Memory Now'),
+                      subtitle: const Text('Reclaim RAM from inactive background streaming apps'),
+                      trailing: const AppIcon(Symbols.play_arrow_rounded, fill: 1),
+                      onTap: () async {
+                        final report = await ShieldOptimizationService.instance.trimBackgroundMemory();
+                        await _loadDeviceInfo();
+                        if (context.mounted) {
+                          if (report != null && report['success'] == true) {
+                            final skipped = report['skippedReason'] as String?;
+                            if (skipped == 'android_14_restricted') {
+                              showAppSnackBar(
+                                context,
+                                'Cross-app background trimming is restricted by Android 14+ on mobile',
+                              );
+                            } else {
+                              final freedMb = ((report['freedBytes'] as int? ?? 0) / (1024 * 1024)).round();
+                              final availMb = ((report['availMem'] as int? ?? 0) / (1024 * 1024)).round();
+                              final killed = report['killedCount'] as int? ?? 0;
+                              showAppSnackBar(
+                                context,
+                                'Trimmed $killed running apps (Freed ~${freedMb}MB, Avail: ${availMb}MB)',
+                              );
+                            }
+                          } else {
+                            showErrorSnackBar(context, 'Background memory trim unavailable on this platform');
+                          }
+                        }
+                      },
+                    ),
+                ],
+              ],
+            );
+          },
         ),
         SettingsGroup(
           title: 'Smart Home (Home Assistant)',

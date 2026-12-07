@@ -936,7 +936,20 @@ class SettingsService extends BaseSharedPreferencesService {
     'shield_optimization_enabled',
     defaultValueProvider: PlatformDetector.isTV,
   );
-  static const homeAssistantWebhookEnabled = BoolPref('ha_webhook_enabled', defaultValue: true);
+  static const shieldMpvQueueTuningEnabled = BoolPref('shield_mpv_queue_tuning_enabled', defaultValue: true);
+  static const shieldDisplayOsdTuningEnabled = BoolPref('shield_display_osd_tuning_enabled', defaultValue: true);
+  static const shieldSkiaCacheCapEnabled = BoolPref('shield_skia_cache_cap_enabled', defaultValue: true);
+  static const shieldAutoRamTrimEnabled = BoolPref('shield_auto_ram_trim_enabled', defaultValue: true);
+  static final shieldDemuxerBudgetMb = IntPref(
+    'shield_demuxer_budget_mb',
+    defaultValue: 64,
+    transform: (v) => v <= 48 ? 48 : 64,
+  );
+  static const shieldSavedShaderPreset = NullableStringPref('shield_saved_shader_preset');
+  static const homeAssistantWebhookEnabled = BoolPref(
+    'ha_webhook_enabled',
+    defaultValueProvider: PlatformDetector.isTV,
+  );
   static const homeAssistantWebhookUrl = StringPref(
     'ha_webhook_url',
     defaultValue: 'http://192.168.1.114/api/webhook/plezy_playback',

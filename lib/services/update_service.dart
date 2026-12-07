@@ -167,7 +167,7 @@ class UpdateService {
       // Remove 'v' prefix if present
       final cleanVersion = latestVersion.startsWith('v') ? latestVersion.substring(1) : latestVersion;
 
-      final hasUpdate = _isNewerVersion(cleanVersion, currentVersion);
+      final hasUpdate = isNewerVersion(cleanVersion, currentVersion);
 
       if (hasUpdate) {
         // Check if this version was skipped
@@ -224,23 +224,35 @@ class UpdateService {
     return _performUpdateCheck(respectCooldown: true);
   }
 
-  /// Parse version string into list of integers
-  /// Handles versions like "1.2.3+4" by taking only the numeric parts
+  /// Parse version string into `[major, minor, patch, shieldPatch]` integers.
+  /// Handles versions like `"2.26.0+160"` and fork tags `"2.26.0-shield.3"`.
   static List<int> _parseVersionParts(String version) {
-    return version.split('.').map((p) {
-      final numPart = p.split('+').first.split('-').first;
-      return int.tryParse(numPart) ?? 0;
-    }).toList();
+    final withoutBuild = version.trim().replaceFirst(RegExp(r'^v'), '').split('+').first;
+    final dashIdx = withoutBuild.indexOf('-');
+    final core = dashIdx == -1 ? withoutBuild : withoutBuild.substring(0, dashIdx);
+    final suffix = dashIdx == -1 ? '' : withoutBuild.substring(dashIdx + 1);
+
+    final coreParts = core.split('.').map((p) => int.tryParse(p) ?? 0).toList();
+    while (coreParts.length < 3) {
+      coreParts.add(0);
+    }
+
+    var shieldPatch = 0;
+    final shieldMatch = RegExp(r'^shield\.(\d+)$').firstMatch(suffix);
+    if (shieldMatch != null) {
+      shieldPatch = int.tryParse(shieldMatch.group(1)!) ?? 0;
+    }
+
+    return [...coreParts.take(3), shieldPatch];
   }
 
-  /// Compare two version strings
-  /// Returns true if newVersion is newer than currentVersion
-  static bool _isNewerVersion(String newVersion, String currentVersion) {
+  /// Compare two version strings.
+  /// Returns true if [newVersion] is strictly newer than [currentVersion].
+  static bool isNewerVersion(String newVersion, String currentVersion) {
     try {
       final newParts = _parseVersionParts(newVersion);
       final currentParts = _parseVersionParts(currentVersion);
 
-      // Compare each part
       final maxLength = newParts.length > currentParts.length ? newParts.length : currentParts.length;
 
       for (int i = 0; i < maxLength; i++) {

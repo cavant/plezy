@@ -83,10 +83,11 @@ class PlezyActivity : FlutterActivity() {
       }
     }
 
-    // Mirrors DevicePerformance._lowMemThresholdBytes (3200 MiB): includes 2GB
-    // boxes and 3GB Android TV devices (e.g. NVIDIA Shield TV ~2946 MiB) where
-    // 4K Dolby Vision hardware decode + OSD planes need maximum native RAM headroom.
-    private const val LOW_MEM_THRESHOLD_BYTES = 3200L shl 20
+    // Mirrors DevicePerformance._lowMemThresholdBytes (2252 MiB): nominal
+    // "2GB" devices report totalMem slightly above 2 GiB after carve-outs.
+    // Shield TV (3 GB) uses 3200 MiB only when shield_optimization_enabled is active.
+    private const val LOW_MEM_THRESHOLD_BYTES = 2252L shl 20
+    private const val SHIELD_LOW_MEM_THRESHOLD_BYTES = 3200L shl 20
 
     // Configuration bits only a fold/unfold or display switch flips (a
     // subset of the android:configChanges set that keeps this activity alive
@@ -483,7 +484,16 @@ class PlezyActivity : FlutterActivity() {
     val activityManager = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
     val memoryInfo = ActivityManager.MemoryInfo()
     activityManager.getMemoryInfo(memoryInfo)
-    return !Process.is64Bit() || activityManager.isLowRamDevice || memoryInfo.totalMem <= LOW_MEM_THRESHOLD_BYTES
+    val threshold = if (com.edde746.plezy.shared.ShieldMemoryOptimizer.shouldUseShieldLowMemThreshold(
+        this,
+        isAndroidTvDevice()
+      )
+    ) {
+      SHIELD_LOW_MEM_THRESHOLD_BYTES
+    } else {
+      LOW_MEM_THRESHOLD_BYTES
+    }
+    return !Process.is64Bit() || activityManager.isLowRamDevice || memoryInfo.totalMem <= threshold
   }
 
   /** User-assigned device name (Settings > About > Device name), or null. */

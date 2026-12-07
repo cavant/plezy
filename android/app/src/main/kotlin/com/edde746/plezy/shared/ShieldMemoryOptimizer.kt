@@ -16,16 +16,15 @@ import java.io.File
 import java.util.concurrent.Executor
 
 /**
- * Intelligent background process memory trimmer and custom OTA helper tailored
- * for NVIDIA Shield TV (3GB RAM) and low-memory Android TV environments.
- *
- * Reclaims graphic buffers and cached userspace memory from dormant streaming apps
- * while strictly protecting user-specified essentials (Projectivy Launcher, Button Remapper,
- * Audiobookshelf) and core Android system services.
+ * Intelligent background process memory trimmer, device-capability reporter,
+ * and custom OTA helper tailored for NVIDIA Shield TV (3 GB RAM) and low-memory
+ * Android TV environments while staying inert on higher-RAM phones/tablets.
  */
 object ShieldMemoryOptimizer {
   private const val TAG = "ShieldMemoryOptimizer"
   private const val CHANNEL_NAME = "com.plezy/shield_custom"
+  private const val FLUTTER_PREFS_NAME = "FlutterSharedPreferences"
+  private const val SHIELD_OPT_PREF_KEY = "flutter.shield_optimization_enabled"
 
   // Core system and OS shells that must never be touched
   private val PROTECTED_PACKAGE_PREFIXES = setOf(
@@ -71,6 +70,29 @@ object ShieldMemoryOptimizer {
     "com.plutotv.android"
   )
 
+  /**
+   * Determines whether the Shield 3200 MiB low-RAM threshold should apply at
+   * engine startup, honoring the persisted Flutter preference and defaulting to
+   * [isAndroidTv] when not yet set.
+   */
+  fun shouldUseShieldLowMemThreshold(context: Context, isAndroidTv: Boolean): Boolean {
+    return try {
+      val prefs = context.getSharedPreferences(FLUTTER_PREFS_NAME, Context.MODE_PRIVATE)
+      prefs.getBoolean(SHIELD_OPT_PREF_KEY, isAndroidTv)
+    } catch (_: Throwable) {
+      isAndroidTv
+    }
+  }
+
+  /**
+   * Returns true when [pkg] belongs to core Android/NVIDIA services, explicit
+   * user essentials, or [extraProtected] dynamic packages (launcher, IME, etc.).
+   */
+  internal fun isPackageProtected(pkg: String, extraProtected: Set<String> = emptySet()): Boolean {
+    if (pkg in PROTECTED_EXACT_PACKAGES || pkg in extraProtected) return true
+    return PROTECTED_PACKAGE_PREFIXES.any { prefix -> pkg == prefix || pkg.startsWith("$prefix.") }
+  }
+
   fun registerChannel(activity: Activity, flutterEngine: FlutterEngine, executor: Executor) {
     MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL_NAME).setMethodCallHandler { call, result ->
       when (call.method) {
@@ -81,6 +103,9 @@ object ShieldMemoryOptimizer {
               result.success(report)
             }
           }
+        }
+        "getDeviceInfo" -> {
+          result.success(collectDeviceInfo(activity))
         }
         "canRequestPackageInstalls" -> {
           if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -162,6 +187,41 @@ object ShieldMemoryOptimizer {
     }
   }
 
+  private fun isTvDevice(context: Context): Boolean {
+    return context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+  }
+
+  private fun isPackageInstalled(pm: PackageManager, pkg: String): Boolean {
+    return try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0))
+      } else {
+        @Suppress("DEPRECATION")
+        pm.getPackageInfo(pkg, 0)
+      }
+      true
+    } catch (_: Throwable) {
+      false
+    }
+  }
+
+  private fun collectDeviceInfo(context: Context): Map<String, Any> {
+    val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+    val memInfo = ActivityManager.MemoryInfo()
+    activityManager?.getMemoryInfo(memInfo)
+    val isTv = isTvDevice(context)
+    val canTrimOtherApps = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE || isTv
+    return mapOf(
+      "model" to (Build.MODEL ?: "Android"),
+      "manufacturer" to (Build.MANUFACTURER ?: ""),
+      "sdkInt" to Build.VERSION.SDK_INT,
+      "isTv" to isTv,
+      "totalMemBytes" to memInfo.totalMem,
+      "availMemBytes" to memInfo.availMem,
+      "canTrimOtherApps" to canTrimOtherApps
+    )
+  }
+
   fun trimBackgroundProcesses(context: Context): Map<String, Any> {
     val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
       ?: return mapOf("success" to false, "reason" to "no_activity_manager")
@@ -169,17 +229,29 @@ object ShieldMemoryOptimizer {
     val memInfoBefore = ActivityManager.MemoryInfo()
     activityManager.getMemoryInfo(memInfoBefore)
     val availMemBefore = memInfoBefore.availMem
+    val isTv = isTvDevice(context)
+
+    // Android 14+ restricts cross-app killBackgroundProcesses on phones/tablets
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && !isTv) {
+      return mapOf(
+        "success" to true,
+        "freedBytes" to 0L,
+        "availMem" to availMemBefore,
+        "killedCount" to 0,
+        "shieldModel" to (Build.MODEL ?: "Android"),
+        "skippedReason" to "android_14_restricted"
+      )
+    }
 
     // Assemble dynamic protection set
-    val fullProtectionSet = mutableSetOf<String>()
-    fullProtectionSet.addAll(PROTECTED_EXACT_PACKAGES)
-    fullProtectionSet.add(context.packageName) // Protect Plezy
+    val dynamicProtected = mutableSetOf<String>()
+    dynamicProtected.add(context.packageName)
 
     // Dynamically protect the current default Home launcher
     try {
       val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
       val resolveInfo = context.packageManager.resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)
-      resolveInfo?.activityInfo?.packageName?.let { fullProtectionSet.add(it) }
+      resolveInfo?.activityInfo?.packageName?.let { dynamicProtected.add(it) }
     } catch (t: Throwable) {
       Log.w(TAG, "Could not resolve default Home launcher for protection", t)
     }
@@ -193,59 +265,60 @@ object ShieldMemoryOptimizer {
       for (component in enabledServices.split(":")) {
         val pkg = component.split("/").firstOrNull()?.trim()
         if (!pkg.isNullOrEmpty()) {
-          fullProtectionSet.add(pkg)
+          dynamicProtected.add(pkg)
         }
       }
     } catch (t: Throwable) {
       Log.w(TAG, "Could not resolve enabled accessibility services", t)
     }
 
-    fun isProtected(pkg: String): Boolean {
-      if (fullProtectionSet.contains(pkg)) return true
-      return PROTECTED_PACKAGE_PREFIXES.any { prefix -> pkg == prefix || pkg.startsWith("$prefix.") }
+    val runningProcesses = try {
+      activityManager.runningAppProcesses ?: emptyList()
+    } catch (t: Throwable) {
+      Log.w(TAG, "Could not inspect running app processes", t)
+      emptyList()
     }
+    val runningPackages = runningProcesses.flatMap { it.pkgList?.toList() ?: emptyList() }.toSet()
 
-    val killedPackages = mutableListOf<String>()
+    val killedPackages = mutableSetOf<String>()
+    val pm = context.packageManager
 
-    // 1. Explicitly kill known heavy streaming apps if inactive in background
+    // 1. Trim known heavy streaming apps only when actually installed and active/cached
     for (target in KNOWN_BACKGROUND_STREAMING_TARGETS) {
-      if (!isProtected(target)) {
+      if (!isPackageProtected(target, dynamicProtected) &&
+        (target in runningPackages || isPackageInstalled(pm, target))
+      ) {
         try {
           activityManager.killBackgroundProcesses(target)
-          killedPackages.add(target)
+          if (target in runningPackages) {
+            killedPackages.add(target)
+          }
         } catch (t: Throwable) {
           Log.d(TAG, "Error trimming background package $target", t)
         }
       }
     }
 
-    // 2. Scan running processes for background candidates
-    try {
-      val runningProcesses = activityManager.runningAppProcesses ?: emptyList()
-      for (process in runningProcesses) {
-        // Never touch foreground or visible processes
-        if (process.importance > ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE) {
-          val pkgList = process.pkgList ?: continue
-          for (pkg in pkgList) {
-            if (!isProtected(pkg) && !killedPackages.contains(pkg)) {
-              try {
-                activityManager.killBackgroundProcesses(pkg)
-                killedPackages.add(pkg)
-              } catch (t: Throwable) {
-                Log.d(TAG, "Error trimming running background package $pkg", t)
-              }
+    // 2. Scan running processes for non-foreground background candidates
+    for (process in runningProcesses) {
+      if (process.importance > ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE) {
+        val pkgList = process.pkgList ?: continue
+        for (pkg in pkgList) {
+          if (!isPackageProtected(pkg, dynamicProtected) && pkg !in killedPackages) {
+            try {
+              activityManager.killBackgroundProcesses(pkg)
+              killedPackages.add(pkg)
+            } catch (t: Throwable) {
+              Log.d(TAG, "Error trimming running background package $pkg", t)
             }
           }
         }
       }
-    } catch (t: Throwable) {
-      Log.w(TAG, "Could not inspect running app processes", t)
     }
 
-    // 3. Request JVM GC to reclaim runtime allocations
+    // 3. Request single JVM GC pass to reclaim runtime allocations
     try {
       System.gc()
-      Runtime.getRuntime().gc()
     } catch (_: Throwable) {}
 
     val memInfoAfter = ActivityManager.MemoryInfo()
@@ -255,7 +328,7 @@ object ShieldMemoryOptimizer {
 
     Log.i(
       TAG,
-      "ShieldMemoryOptimizer: trimmed ${killedPackages.size} packages. " +
+      "ShieldMemoryOptimizer: trimmed ${killedPackages.size} running packages. " +
         "Freed ~${freedBytes / (1024 * 1024)}MB. Avail RAM: ${availMemAfter / (1024 * 1024)}MB"
     )
 
@@ -264,7 +337,7 @@ object ShieldMemoryOptimizer {
       "freedBytes" to freedBytes,
       "availMem" to availMemAfter,
       "killedCount" to killedPackages.size,
-      "shieldModel" to Build.MODEL
+      "shieldModel" to (Build.MODEL ?: "Android")
     )
   }
 }
