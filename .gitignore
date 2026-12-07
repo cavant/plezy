@@ -49,3 +49,7 @@ server/Caddyfile
 
 # Python bytecode from the test scripts
 __pycache__/
+
+# Local Plezy-Shield artifacts and config
+.local_artifacts/
+local_config.json

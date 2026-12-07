@@ -64,8 +64,14 @@ val androidEnabled = providers.gradleProperty("plezy.android").orElse(providers.
 val appVersion = providers.fileContents(layout.rootDirectory.file("version.xcconfig")).asText.get().lineSequence()
     .mapNotNull { Regex("""^(\w+)\s*=\s*(\S+)$""").matchEntire(it.trim())?.destructured?.let { (key, value) -> key to value } }
     .toMap()
-val marketingVersion = checkNotNull(appVersion["MARKETING_VERSION"]) { "version.xcconfig: no MARKETING_VERSION" }
-val buildNumber = checkNotNull(appVersion["CURRENT_PROJECT_VERSION"]) { "version.xcconfig: no CURRENT_PROJECT_VERSION" }
+val baseMarketingVersion = checkNotNull(appVersion["MARKETING_VERSION"]) { "version.xcconfig: no MARKETING_VERSION" }
+val prereleaseVersion = appVersion["VERSION_PRERELEASE"]?.takeIf { it.isNotBlank() }
+val defaultMarketingVersion = if (prereleaseVersion != null) "$baseMarketingVersion-$prereleaseVersion" else baseMarketingVersion
+val marketingVersion = providers.gradleProperty("plezy.versionOverride").orNull?.takeIf { it.isNotBlank() }
+    ?: defaultMarketingVersion
+val defaultBuildNumber = checkNotNull(appVersion["CURRENT_PROJECT_VERSION"]) { "version.xcconfig: no CURRENT_PROJECT_VERSION" }
+val buildNumber = providers.gradleProperty("plezy.buildOverride").orNull?.takeIf { it.isNotBlank() }
+    ?: defaultBuildNumber
 
 // Where the Android and desktop builds are distributed (the shared BuildFlavor): store for Google Play and the
 // Microsoft Store, amazon for the Amazon Appstore (Android only), sideloaded (the default) for the GitHub release's

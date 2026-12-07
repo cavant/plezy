@@ -125,6 +125,10 @@ interface PlezyPlatform : AppPlatform {
     val nonPointerInput: Flow<Unit> get() = emptyFlow()
     /** Settings → Updates checks this install's updates ([PlatformUpdates.installation]). */
     override val installation: Installation? get() = updates?.installation
+
+    /** Optional custom fork settings section rendered in Settings → General. */
+    @Composable
+    fun CustomSettingsSection(onMessage: (text: String, error: Boolean) -> Unit) {}
 }
 
 /** How a save dialog ([PlezyPlatform.saveFile]) ended. */

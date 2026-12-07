@@ -20,6 +20,10 @@ internal fun themeLabel(mode: ThemeMode): String = when (mode) {
     ThemeMode.FOREST -> T.settings.forestTheme
     ThemeMode.PLUM -> T.settings.plumTheme
     ThemeMode.PAPER -> T.settings.paperTheme
+    ThemeMode.MOONLIGHT -> "Moonlight (Plex Slate)"
+    ThemeMode.MATERIAL_YOU -> "Material You (Dynamic)"
+    ThemeMode.PLEX_AMBER -> "Plex Classic (Amber Gold)"
+    ThemeMode.CINEMA_CRIMSON -> "Cinema Crimson (Netflix Red)"
     ThemeMode.CUSTOM -> T.themeEditor.custom
 }
 

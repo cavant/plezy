@@ -23,6 +23,8 @@
          first download (Android 13+); the media notification is exempt and never asks. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
     <!-- Android TV's Watch Next row (WatchNext): the TV provider takes this app's rows only with it on some boxes. -->
     <uses-permission android:name="com.android.providers.tv.permission.WRITE_EPG_DATA" />
     <!-- The audio output's settings (passthrough, the audio focus of playback) and moving the app's task to the front. -->

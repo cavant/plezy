@@ -28,8 +28,11 @@ sealed interface Installation {
     /** macOS: the app bundle's path. */
     data class Mac(val bundlePath: String) : Installation
 
-    /** Linux, Android, iOS: the GitHub check is the only updater there. */
+    /** Linux, iOS: the GitHub check is the only updater there. */
     data object Other : Installation
+
+    /** Android sideloaded builds using the fork's in-app Morphe-signed APK OTA updater. */
+    data object AndroidOta : Installation
 }
 
 /**
@@ -50,5 +53,6 @@ fun updaterFor(flavor: BuildFlavor, installation: Installation): Updater {
         is Installation.Mac ->
             if ("/Caskroom/" in installation.bundlePath || "/homebrew/" in installation.bundlePath) Updater.GITHUB else Updater.NATIVE
         Installation.Other -> Updater.GITHUB
+        Installation.AndroidOta -> Updater.NATIVE
     }
 }

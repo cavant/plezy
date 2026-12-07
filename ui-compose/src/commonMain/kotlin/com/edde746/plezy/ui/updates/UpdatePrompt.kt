@@ -144,6 +144,7 @@ class PlatformUpdates(val installation: Installation, val installer: InstallerUp
                     // Posted to the main thread as a child of the install: once Cancel stops it, a late report is dropped.
                     launch { this@PlatformUpdates.offer = offer.copy(step = InstallStep.Downloading(share)) }
                 }
+                this@PlatformUpdates.offer = null
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

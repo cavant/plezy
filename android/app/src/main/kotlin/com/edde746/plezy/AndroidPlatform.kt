@@ -69,12 +69,18 @@ import com.edde746.plezy.playback.ShaderFiles
 import com.edde746.plezy.playback.ShaderRenderer
 import com.edde746.plezy.playback.output.PlaybackOutputHost
 import com.edde746.plezy.playback.output.VideoCapabilities
+import com.edde746.plezy.playback.report.HomeAssistantSyncBridge
 import com.edde746.plezy.players.AndroidPlayerApps
 import com.edde746.plezy.presentation.player.DeviceLevels
 import com.edde746.plezy.presentation.player.MediaControlsHost
 import com.edde746.plezy.presentation.player.PictureInPictureHost
 import com.edde746.plezy.presentation.player.PlayerConfig
 import com.edde746.plezy.presentation.settings.DeviceFeatures
+import com.edde746.plezy.shield.AndroidForkInstallerUpdater
+import com.edde746.plezy.shield.AndroidHomeAssistantSync
+import com.edde746.plezy.shield.ShieldCustomPrefs
+import com.edde746.plezy.shield.ShieldCustomSettingsSection
+import com.edde746.plezy.shield.ShieldMemoryOptimizer
 import com.edde746.plezy.supporter.AndroidPlayBilling
 import com.edde746.plezy.supporter.SupporterPlatform
 import com.edde746.plezy.ui.app.SaveResult
@@ -122,16 +128,32 @@ internal class AndroidPlatform(context: Context, override val downloads: Android
     override val lowEndHardware: Boolean by lazy {
         val activities = this.context.getSystemService(ActivityManager::class.java)
         val memory = ActivityManager.MemoryInfo().also(activities::getMemoryInfo)
-        activities.isLowRamDevice || !Process.is64Bit() || memory.totalMem <= LOW_END_MEMORY_BYTES
+        val threshold = if (ShieldCustomPrefs.isShieldOptimizationEnabled(this.context, isTelevision)) {
+            SHIELD_LOW_END_MEMORY_BYTES
+        } else {
+            LOW_END_MEMORY_BYTES
+        }
+        activities.isLowRamDevice || !Process.is64Bit() || memory.totalMem <= threshold
     }
 
     override val automotive: Boolean = this.context.packageManager.hasSystemFeature(PackageManager.FEATURE_AUTOMOTIVE)
 
     /**
-     * The GitHub release check in the release build (a store build's flavor has none); none in the debug and harness
-     * builds.
+     * In-app Morphe-signed APK OTA updater for sideloaded release builds; none in debug/store builds.
      */
-    override val updates: PlatformUpdates? = if (BuildConfig.BUILD_TYPE == "release") PlatformUpdates(Installation.Other) else null
+    override val updates: PlatformUpdates? = if (BuildConfig.BUILD_TYPE == "release" && BuildConfig.BUILD_FLAVOR == "SIDELOADED") {
+        PlatformUpdates(
+            Installation.AndroidOta,
+            AndroidForkInstallerUpdater(this.context, { activity }, BuildConfig.VERSION_NAME),
+        )
+    } else {
+        null
+    }
+
+    @Composable
+    override fun CustomSettingsSection(onMessage: (text: String, error: Boolean) -> Unit) {
+        ShieldCustomSettingsSection(this.context, isTelevision, onMessage)
+    }
 
     val isTelevision: Boolean get() = formFactor == FormFactor.TV
 
@@ -204,6 +226,10 @@ internal class AndroidPlatform(context: Context, override val downloads: Android
         private set
 
     init {
+        ShieldCustomPrefs.ensureInitialized(this.context, isTelevision)
+        HomeAssistantSyncBridge.listener = { event ->
+            AndroidHomeAssistantSync.reportEvent(this.context, isTelevision, event)
+        }
         val accessibility = this.context.getSystemService(AccessibilityManager::class.java)
         assistiveTechnology = accessibility.isTouchExplorationEnabled
         accessibility.addTouchExplorationStateChangeListener { assistiveTechnology = it }
@@ -247,7 +273,11 @@ internal class AndroidPlatform(context: Context, override val downloads: Android
     override val subtitleFonts = AndroidSubtitleFonts(this.context, importing = !isTelevision)
 
     override fun createPlayback(settings: DeviceSettings): PlatformPlayback {
-        val mpv = MpvPlayerEngine(context, mpvOptions, mpvEvents, settings, isTelevision, subtitleFonts)
+        val effectiveOptions = mpvOptions + ShieldCustomPrefs.buildMpvOptions(context, isTelevision)
+        if (ShieldCustomPrefs.isShieldOptimizationEnabled(context, isTelevision) && ShieldCustomPrefs.autoRamTrimEnabled) {
+            ShieldMemoryOptimizer.trimBackgroundProcessesAsync(context)
+        }
+        val mpv = MpvPlayerEngine(context, effectiveOptions, mpvEvents, settings, isTelevision, subtitleFonts)
         return object : PlatformPlayback {
             override val engine: PlayerEngine = mpv
             override val hardwareDecoder = HardwareDecoder.ANDROID
@@ -533,6 +563,9 @@ internal class AndroidPlatform(context: Context, override val downloads: Android
 
         /** Total memory at or under which the device counts as low-end: below 3 GB Shield-class devices. */
         const val LOW_END_MEMORY_BYTES = 2252L * 1024 * 1024
+
+        /** Shield-specific memory ceiling (3200 MiB) applied only when Shield optimization is enabled. */
+        const val SHIELD_LOW_END_MEMORY_BYTES = 3200L * 1024 * 1024
 
         /** The asset folder of the shaders the app ships, by preset (`nvscaler/`, `artcnn/`, `anime4k/`). */
         const val SHADER_ASSETS = "shaders"

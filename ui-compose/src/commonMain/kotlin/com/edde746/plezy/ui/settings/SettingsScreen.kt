@@ -458,6 +458,13 @@ private fun RowsPageContent(app: AppSession, route: Route, id: SettingsPageId, s
                         group.footer,
                     )
                 }
+                if (id == SettingsPageId.GENERAL) {
+                    item(key = "shield_custom") {
+                        LocalPlezyPlatform.current.CustomSettingsSection { text, error ->
+                            toasts.show(SettingsEvent.Message(text, error = error))
+                        }
+                    }
+                }
             }
         }
     }

@@ -20,12 +20,16 @@ enum class ThemeMode {
     @SerialName("forest") FOREST,
     @SerialName("plum") PLUM,
     @SerialName("paper") PAPER,
+    @SerialName("moonlight") MOONLIGHT,
+    @SerialName("materialYou") MATERIAL_YOU,
+    @SerialName("plexAmber") PLEX_AMBER,
+    @SerialName("cinemaCrimson") CINEMA_CRIMSON,
     @SerialName("custom") CUSTOM,
     ;
 
-    /** The presets and Custom are Supporter perks; the built-in four are free in every build. */
+    /** The presets and Custom are Supporter perks; the built-in four and fork themes are free in every build. */
     val isSupporterPerk: Boolean get() = when (this) {
-        SYSTEM, LIGHT, DARK, OLED -> false
+        SYSTEM, LIGHT, DARK, OLED, MOONLIGHT, MATERIAL_YOU, PLEX_AMBER, CINEMA_CRIMSON -> false
         else -> true
     }
 }

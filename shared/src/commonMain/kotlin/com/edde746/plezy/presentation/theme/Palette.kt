@@ -58,6 +58,18 @@ data class Palette(
         /** Warm off-white paper with a deep teal accent: the light preset. */
         val PAPER = Palette(0xFFF3F0E9, 0xFFFBF9F4, 0x1F1F1C17, 0xFF1F1C17, 0xAD1F1C17, 0xFF1F6B6B)
 
+        /** Deep midnight navy with Moonlight cyan accent. */
+        val MOONLIGHT = Palette(0xFF0B132B, 0xFF162234, 0x3338BDF8, 0xFFF8FAFC, 0xB3E2E8F0, 0xFF38BDF8)
+
+        /** M3 deep tonal dark surface with Material You Periwinkle accent. */
+        val MATERIAL_YOU = Palette(0xFF101418, 0xFF1B2228, 0x33818CF8, 0xFFE2E8F0, 0xB3E2E8F0, 0xFF8C9EFF)
+
+        /** Official Plex obsidian slate with iconic Plex Amber Gold accent. */
+        val PLEX_AMBER = Palette(0xFF131518, 0xFF1E2228, 0x40E5A00D, 0xFFF3F4F6, 0xB3F3F4F6, 0xFFE5A00D)
+
+        /** Pure cinema dark slate with vivid Cinema Red accent. */
+        val CINEMA_CRIMSON = Palette(0xFF0C0C0E, 0xFF16161A, 0x40E50914, 0xFFF8F9FA, 0xB3E4E4E7, 0xFFFF7070)
+
         /**
          * The stored custom palette as colours, or null unless every slot holds `#RRGGBB` (opaque) or `#AARRGGBB`: a
          * partial or corrupt value never yields a palette mixing stored and made-up colours.

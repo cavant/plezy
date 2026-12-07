@@ -128,7 +128,17 @@ class ThemePickerPage internal constructor(
 
     companion object {
         private val BUILT_IN = listOf(ThemeMode.SYSTEM, ThemeMode.LIGHT, ThemeMode.DARK, ThemeMode.OLED)
-        private val PRESETS = listOf(ThemeMode.EMBER, ThemeMode.GLACIER, ThemeMode.FOREST, ThemeMode.PLUM, ThemeMode.PAPER)
+        private val PRESETS = listOf(
+            ThemeMode.EMBER,
+            ThemeMode.GLACIER,
+            ThemeMode.FOREST,
+            ThemeMode.PLUM,
+            ThemeMode.PAPER,
+            ThemeMode.MOONLIGHT,
+            ThemeMode.MATERIAL_YOU,
+            ThemeMode.PLEX_AMBER,
+            ThemeMode.CINEMA_CRIMSON,
+        )
 
         /** A built-in or preset theme's palette; System's is its light half ([ThemeRowUi.splitPalette] the dark). */
         internal fun paletteOf(mode: ThemeMode): Palette? = when (mode) {
@@ -140,6 +150,10 @@ class ThemePickerPage internal constructor(
             ThemeMode.FOREST -> Palette.FOREST
             ThemeMode.PLUM -> Palette.PLUM
             ThemeMode.PAPER -> Palette.PAPER
+            ThemeMode.MOONLIGHT -> Palette.MOONLIGHT
+            ThemeMode.MATERIAL_YOU -> Palette.MATERIAL_YOU
+            ThemeMode.PLEX_AMBER -> Palette.PLEX_AMBER
+            ThemeMode.CINEMA_CRIMSON -> Palette.CINEMA_CRIMSON
             ThemeMode.CUSTOM -> null
         }
     }

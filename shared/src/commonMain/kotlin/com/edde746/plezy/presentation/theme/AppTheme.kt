@@ -47,6 +47,10 @@ data class AppTheme(val mode: ThemeMode, val palette: Palette?, val lockedStored
             ThemeMode.FOREST -> Palette.FOREST
             ThemeMode.PLUM -> Palette.PLUM
             ThemeMode.PAPER -> Palette.PAPER
+            ThemeMode.MOONLIGHT -> Palette.MOONLIGHT
+            ThemeMode.MATERIAL_YOU -> Palette.MATERIAL_YOU
+            ThemeMode.PLEX_AMBER -> Palette.PLEX_AMBER
+            ThemeMode.CINEMA_CRIMSON -> Palette.CINEMA_CRIMSON
             ThemeMode.CUSTOM -> custom
         }
     }

@@ -1,0 +1,298 @@
+name: Build & Sign Plezy 3.0 APKs (Morphe)
+
+on:
+  schedule:
+    # Check daily at 06:00 UTC for new upstream Plezy 3.x releases & betas
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+    inputs:
+      force_build:
+        description: 'Force build (creates next -shield.N release if base tag exists)'
+        required: false
+        type: boolean
+        default: false
+  push:
+    branches:
+      - main
+    paths:
+      - 'android/**'
+      - 'shared/**'
+      - 'ui-compose/**'
+      - 'version.xcconfig'
+      - 'settings.gradle.kts'
+      - '.upstream-base'
+      - '.github/workflows/build-and-sign.yml'
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: build-and-sign
+  cancel-in-progress: false
+
+env:
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  check-and-build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout custom fork
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check upstream Plezy 3.x releases (betas + stable) & Safe Auto-Sync
+        id: upstream
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          RELEASES_JSON=$(curl -fsSL "https://api.github.com/repos/edde746/plezy/releases?per_page=10" || echo '[]')
+          UPSTREAM_TAG=$(echo "$RELEASES_JSON" | jq -r '[.[] | select(.draft == false) | select(.tag_name | test("^v?3\\."))][0].tag_name // empty')
+          UPSTREAM_BODY=$(echo "$RELEASES_JSON" | jq -r '[.[] | select(.draft == false) | select(.tag_name | test("^v?3\\."))][0].body // empty')
+          echo "tag=$UPSTREAM_TAG" >> "$GITHUB_OUTPUT"
+          echo "$UPSTREAM_BODY" > /tmp/upstream_notes.md
+          echo "Latest upstream 3.x release/beta tag: ${UPSTREAM_TAG:-<none>}"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git remote get-url upstream >/dev/null 2>&1; then
+            git remote set-url upstream https://github.com/edde746/plezy.git
+          else
+            git remote add upstream https://github.com/edde746/plezy.git
+          fi
+          git config remote.upstream.tagOpt --no-tags
+          git fetch upstream main --no-tags "+refs/tags/*:refs/upstream-tags/*" --prune
+
+          MERGED_UPSTREAM="false"
+          SYNC_STATUS="up_to_date"
+
+          if [ -n "$UPSTREAM_TAG" ] && git rev-parse --verify "refs/upstream-tags/${UPSTREAM_TAG}^{commit}" >/dev/null 2>&1; then
+            UPSTREAM_SHA=$(git rev-parse "refs/upstream-tags/${UPSTREAM_TAG}^{commit}")
+            if git merge-base --is-ancestor "$UPSTREAM_SHA" HEAD; then
+              echo "Upstream tag $UPSTREAM_TAG is already an ancestor of HEAD."
+            else
+              echo "Attempting conflict-safe merge of upstream tag $UPSTREAM_TAG..."
+              set +e
+              git merge --no-commit --no-ff "refs/upstream-tags/${UPSTREAM_TAG}"
+              MERGE_EXIT=$?
+              set -e
+              CONFLICTS=$(git diff --name-only --diff-filter=U)
+
+              if [ "$MERGE_EXIT" -ne 0 ] || [ -n "$CONFLICTS" ]; then
+                CONFLICT_LIST=$(printf '%s\n' "$CONFLICTS" | sed 's/^/- `/' | sed 's/$/`/')
+                git merge --abort || true
+                SYNC_STATUS="conflict"
+                echo "Merge conflict detected; aborted cleanly without modifying main."
+                gh label create "upstream-sync" --color "D93F0B" --description "Automated upstream sync alert or conflict" --force || true
+                ISSUE_TITLE="Upstream sync conflict: $UPSTREAM_TAG"
+                ISSUE_BODY=$(printf '%s\n' \
+                  "Automated merge from \`edde746/plezy\` tag \`$UPSTREAM_TAG\` encountered conflicts and was safely aborted without modifying \`main\`." \
+                  "" \
+                  "### Conflicting Files" \
+                  "${CONFLICT_LIST:-"- *(see workflow logs)*"}" \
+                  "" \
+                  "- Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}")
+                EXISTING_ISSUE=$(gh issue list --label upstream-sync --state open --json number,title --jq ".[] | select(.title == \"$ISSUE_TITLE\") | .number" | head -n 1)
+                if [ -n "$EXISTING_ISSUE" ]; then
+                  gh issue edit "$EXISTING_ISSUE" --body "$ISSUE_BODY"
+                  gh issue comment "$EXISTING_ISSUE" --body "Conflict persisted on scheduled retry (${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})."
+                else
+                  gh issue create --label "upstream-sync" --title "$ISSUE_TITLE" --body "$ISSUE_BODY"
+                fi
+              else
+                echo "${UPSTREAM_TAG#v}" > .upstream-base
+                git add .upstream-base
+                git commit --no-edit -m "Auto-sync upstream release $UPSTREAM_TAG"
+                MERGED_UPSTREAM="true"
+                SYNC_STATUS="merged"
+                echo "Clean merge committed locally; will push to main after Gradle checks pass."
+              fi
+            fi
+          fi
+          echo "merged=$MERGED_UPSTREAM" >> "$GITHUB_OUTPUT"
+          echo "sync_status=$SYNC_STATUS" >> "$GITHUB_OUTPUT"
+
+      - name: Determine Release Tag & Version Overrides
+        id: check_release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          MKT_VER=$(grep '^MARKETING_VERSION' version.xcconfig | awk -F'=' '{print $2}' | tr -d '[:space:]')
+          PRE_VER=$(grep '^VERSION_PRERELEASE' version.xcconfig | awk -F'=' '{print $2}' | tr -d '[:space:]' || true)
+          BASE_BUILD=$(grep '^CURRENT_PROJECT_VERSION' version.xcconfig | awk -F'=' '{print $2}' | tr -d '[:space:]')
+
+          if [ -n "$PRE_VER" ]; then
+            BASE_VER="${MKT_VER}-${PRE_VER}"
+          else
+            BASE_VER="$MKT_VER"
+          fi
+
+          SHOULD_BUILD="false"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.force_build }}" = "true" ]; then
+            SHOULD_BUILD="true"
+          elif [ "${{ github.event_name }}" = "push" ]; then
+            SHOULD_BUILD="true"
+          elif [ "${{ steps.upstream.outputs.merged }}" = "true" ]; then
+            SHOULD_BUILD="true"
+          elif ! gh release view "v${BASE_VER}" --repo "${{ github.repository }}" &>/dev/null; then
+            SHOULD_BUILD="true"
+          fi
+
+          RELEASE_TAG="v${BASE_VER}"
+          BUILD_NAME="$BASE_VER"
+          BUILD_NUMBER="$BASE_BUILD"
+
+          if [ "$SHOULD_BUILD" = "true" ] && [ "${{ steps.upstream.outputs.merged }}" != "true" ]; then
+            if gh release view "v${BASE_VER}" --repo "${{ github.repository }}" &>/dev/null; then
+              EXISTING_TAGS=$(gh release list --repo "${{ github.repository }}" --limit 50 --json tagName --jq '.[].tagName')
+              MAX_N=0
+              for t in $EXISTING_TAGS; do
+                if [[ "$t" =~ ^v${BASE_VER//./\\.}-shield\.([0-9]+)$ ]]; then
+                  n="${BASH_REMATCH[1]}"
+                  if [ "$n" -gt "$MAX_N" ]; then
+                    MAX_N="$n"
+                  fi
+                fi
+              done
+              NEXT_N=$((MAX_N + 1))
+              RELEASE_TAG="v${BASE_VER}-shield.${NEXT_N}"
+              BUILD_NAME="${BASE_VER}-shield.${NEXT_N}"
+              BUILD_NUMBER=$((BASE_BUILD + NEXT_N))
+            fi
+          fi
+
+          echo "should_build=$SHOULD_BUILD" >> "$GITHUB_OUTPUT"
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "build_name=$BUILD_NAME" >> "$GITHUB_OUTPUT"
+          echo "build_number=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "Build decision: should_build=$SHOULD_BUILD, tag=$RELEASE_TAG, build_name=$BUILD_NAME, build_number=$BUILD_NUMBER"
+
+      - name: Verify Morphe signing secrets upfront
+        if: steps.check_release.outputs.should_build == 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Missing required Morphe signing secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD)."
+            exit 1
+          fi
+
+      - name: Setup Java 25 and 27
+        if: steps.check_release.outputs.should_build == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: |
+            25
+            27
+
+      - name: Fit Gradle heaps to runner
+        if: steps.check_release.outputs.should_build == 'true'
+        run: |
+          mkdir -p ~/.gradle
+          printf '%s\n' 'org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8' 'kotlin.daemon.jvmargs=-Xmx2g' >> ~/.gradle/gradle.properties
+
+      - name: Setup Gradle
+        if: steps.check_release.outputs.should_build == 'true'
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run quality gate (Android & Shared unit tests)
+        if: steps.check_release.outputs.should_build == 'true'
+        run: ./gradlew --console=plain :app-android:testDebugUnitTest :shared:jvmTest
+
+      - name: Push verified upstream merge commit to main
+        if: steps.check_release.outputs.should_build == 'true' && steps.upstream.outputs.merged == 'true'
+        run: git push origin HEAD:main
+
+      - name: Build sideloaded split APKs
+        if: steps.check_release.outputs.should_build == 'true'
+        run: |
+          ./gradlew --console=plain \
+            -Pplezy.flavor=sideloaded \
+            -Pplezy.abiSplits=true \
+            -Pplezy.versionOverride="${{ steps.check_release.outputs.build_name }}" \
+            -Pplezy.buildOverride="${{ steps.check_release.outputs.build_number }}" \
+            :app-android:assembleRelease
+
+      - name: Decode Morphe Keystore, Sign Split APKs & Generate SHA256SUMS.txt
+        if: steps.check_release.outputs.should_build == 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > android/app/morphe.p12
+          if [ ! -s android/app/morphe.p12 ]; then
+            echo "::error::Decoded android/app/morphe.p12 is empty."
+            exit 1
+          fi
+
+          ANDROID_SDK_ROOT=$ANDROID_HOME
+          BUILD_TOOLS_VERSION=$(ls -1 "$ANDROID_SDK_ROOT/build-tools" | sort -V | tail -n 1)
+          APKSIGNER="$ANDROID_SDK_ROOT/build-tools/$BUILD_TOOLS_VERSION/apksigner"
+
+          mkdir -p release-apks
+
+          for apk in android/app/build/outputs/apk/release/app-android-*-release.apk; do
+            arch=$(basename "$apk" | sed -e 's/app-android-//' -e 's/-release.apk//')
+            out="release-apks/plezy-${arch}.apk"
+            echo "Signing $apk -> $out"
+
+            $APKSIGNER sign --ks android/app/morphe.p12 \
+              --ks-type PKCS12 \
+              --ks-pass "pass:$KEYSTORE_PASSWORD" \
+              --ks-key-alias "$KEY_ALIAS" \
+              --key-pass "pass:$KEY_PASSWORD" \
+              --out "$out" \
+              "$apk"
+
+            $APKSIGNER verify --verbose "$out"
+          done
+
+          (cd release-apks && sha256sum plezy-*.apk > SHA256SUMS.txt)
+          cat release-apks/SHA256SUMS.txt
+
+      - name: Clean up Morphe Keystore
+        if: always()
+        run: rm -f android/app/morphe.p12
+
+      - name: Publish Release with Standalone Signed APKs & Checksums
+        if: steps.check_release.outputs.should_build == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.check_release.outputs.tag }}"
+          UPSTREAM_TAG="${{ steps.upstream.outputs.tag }}"
+          NOTES=$(cat /tmp/upstream_notes.md 2>/dev/null || echo "Custom native Kotlin/Compose build of Plezy 3.0 for Android TV & Mobile")
+
+          printf '%s\n' \
+            "Custom Plezy 3.0 build $TAG (upstream base: ${UPSTREAM_TAG:-3.0.0-beta.5}) signed with Morphe.keystore for NVIDIA Shield TV & Android in-place OTA updates." \
+            "" \
+            "### Custom Fork Enhancements (Native Kotlin + Compose):" \
+            "- **Multi-Device Shield TV Tuning Toggle:** Defaults ON for Android TV (3-frame MediaCodec queue, 64/48 MiB demuxer, 1s startup buffer, DoVi/HDR10 shader bypass, auto RAM trimmer) and OFF for phones/tablets." \
+            "- **Home Assistant Webhook Sync:** TV-defaulted, state-deduplicated play/pause/stop webhook sync with accurate device model reporting." \
+            "- **Custom Themes:** Moonlight, Material You, Plex Classic Amber, and Cinema Crimson." \
+            "- **SHA256-Verified In-App Beta OTA:** Automatic in-app update checks directly downloading, verifying, and installing Morphe-signed APKs." \
+            "" \
+            "### Upstream Release Notes:" \
+            "$NOTES" > /tmp/release_notes.md
+
+          if gh release view "$TAG" --repo "${{ github.repository }}" &>/dev/null; then
+            echo "Release $TAG exists in ${{ github.repository }}. Updating APK assets..."
+            gh release upload "$TAG" release-apks/*.apk release-apks/SHA256SUMS.txt --clobber --repo "${{ github.repository }}"
+            gh release edit "$TAG" --prerelease=false --repo "${{ github.repository }}" || true
+          else
+            echo "Creating release $TAG in ${{ github.repository }}..."
+            gh release create "$TAG" release-apks/*.apk release-apks/SHA256SUMS.txt \
+              --repo "${{ github.repository }}" \
+              --title "Plezy $TAG (Morphe Signed)" \
+              --notes-file /tmp/release_notes.md
+          fi

@@ -254,6 +254,12 @@ class PlaybackProgressTracker(
             val canCommitStoppedProgress = hasRenderedOutput && (!isSuppressedStop || lastReportablePosition != null)
             attemptedPosition = position
             attemptedDuration = duration
+            HomeAssistantSyncBridge.dispatch(
+                state = state.name.lowercase(),
+                item = item,
+                positionMs = position.inWholeMilliseconds,
+                durationMs = duration.inWholeMilliseconds,
+            )
 
             if (duration.inWholeMilliseconds == 0L) return
 

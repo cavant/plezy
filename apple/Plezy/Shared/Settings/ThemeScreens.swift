@@ -126,6 +126,10 @@ extension ThemeMode {
         case .forest: "forest"
         case .plum: "plum"
         case .paper: "paper"
+        case .moonlight: "moonlight"
+        case .materialYou: "materialYou"
+        case .plexAmber: "plexAmber"
+        case .cinemaCrimson: "cinemaCrimson"
         case .custom: "custom"
         }
     }
