@@ -17,6 +17,7 @@ import com.edde746.plezy.downloads.android.AndroidDownloads
 import com.edde746.plezy.importer.EarlierReleaseLocations
 import com.edde746.plezy.importer.android
 import com.edde746.plezy.secrets.AndroidSecretStore
+import com.edde746.plezy.ui.app.PlezyPlatform
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
@@ -37,6 +38,7 @@ internal class ProductApp(
     flavor: BuildFlavor,
     network: ProcessNetwork,
     slowStartMillis: Long,
+    plezyPlatform: PlezyPlatform = platform,
 ) {
     private val startup = Startup(slowStartMillis).also { StartupMarks.mark(StartupMark.APP_START) }
 
@@ -55,7 +57,7 @@ internal class ProductApp(
         // The APK is the same on phones and TVs, and so is its channel.
         boot.graph.followCrashReports(context, boot.crashReports(ReleaseChannel.of(flavor, DevicePlatform.ANDROID)))
     }
-    val root = RootSession(boot.graph, platform, startup)
+    val root = RootSession(boot.graph, plezyPlatform, startup)
 
     init {
         val appContext = context.applicationContext

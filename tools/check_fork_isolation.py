@@ -3,18 +3,20 @@
 
 Checks two layers:
 1. Static invariants (always run, no upstream remote needed):
-   - AndroidPlatform.kt stays `internal open class` with zero Shield imports/hooks.
+   - AndroidPlatform.kt stays completely upstream (no `open class`, zero Shield references).
    - PlezyApplication.kt wires ShieldAndroidPlatform.
-   - ShieldAndroidPlatform.kt exists and subclasses AndroidPlatform.
+   - ShieldAndroidPlatform.kt exists, delegates via `PlezyPlatform by delegate`,
+     explicitly overrides `installation`, and forwards `@Composable` methods.
    - AndroidHomeAssistantSync.kt maintains (state, mediaKey) deduplication.
    - No keystores, signing properties, local secrets, or APK binaries are tracked.
    - AGENTS.md and .agents/rules/*.md stay under the 24,000-byte Antigravity cap.
    - .upstream-base contains a valid semantic version string.
 2. Upstream diff-surface invariants (run when refs/upstream-tags/<base> or
    --base-ref is available; use --require-base-ref to fail if unavailable):
-   - Core upstream player/surface files have ZERO diff vs upstream base.
-   - AndroidPlatform.kt diff is strictly bounded (<= 2 changed lines: `open`).
-   - PlezyApplication.kt diff is strictly bounded (<= 4 changed lines).
+   - Core upstream player/surface/platform files (including AndroidPlatform.kt)
+     have ZERO diff vs upstream base.
+   - Minimal delegation wiring files (PlezyApplication.kt, ProductApp.kt,
+     PlezyActivity.kt) stay within strict line-diff caps.
    - Modified upstream files stay within the documented minimal hook allowlist.
 """
 
@@ -31,14 +33,18 @@ ROOT = Path(__file__).resolve().parents[1]
 
 ANDROID_PLATFORM_PATH = "android/app/src/main/kotlin/com/edde746/plezy/AndroidPlatform.kt"
 PLEZY_APPLICATION_PATH = "android/app/src/main/kotlin/com/edde746/plezy/PlezyApplication.kt"
+PRODUCT_APP_PATH = "android/app/src/main/kotlin/com/edde746/plezy/ProductApp.kt"
+PLEZY_ACTIVITY_PATH = "android/app/src/main/kotlin/com/edde746/plezy/PlezyActivity.kt"
 SHIELD_PLATFORM_PATH = "android/app/src/main/kotlin/com/edde746/plezy/shield/ShieldAndroidPlatform.kt"
 HA_SYNC_PATH = "android/app/src/main/kotlin/com/edde746/plezy/shield/AndroidHomeAssistantSync.kt"
 
 MAX_RULE_BYTES = 24_000
-MAX_ANDROID_PLATFORM_CHANGED_LINES = 2
-MAX_PLEZY_APPLICATION_CHANGED_LINES = 4
+MAX_PLEZY_APPLICATION_CHANGED_LINES = 6
+MAX_PRODUCT_APP_CHANGED_LINES = 6
+MAX_PLEZY_ACTIVITY_CHANGED_LINES = 4
 
 FORBIDDEN_UPSTREAM_CORE_GLOBS = (
+    ANDROID_PLATFORM_PATH,
     "android/app/src/main/kotlin/com/edde746/plezy/PlezyMpvEngine.kt",
     "android/app/src/main/kotlin/com/edde746/plezy/output/AndroidPlaybackOutput.kt",
     "**/MpvPlayerEngine.kt",
@@ -88,8 +94,9 @@ ALLOWED_UPSTREAM_HOOK_FILES = frozenset(
         ".gitignore",
         "settings.gradle.kts",
         "android/app/src/main/AndroidManifest.xml",
-        ANDROID_PLATFORM_PATH,
         PLEZY_APPLICATION_PATH,
+        PRODUCT_APP_PATH,
+        PLEZY_ACTIVITY_PATH,
         "apple/Plezy/Shared/Settings/ThemeScreens.swift",
         "shared/src/commonMain/kotlin/com/edde746/plezy/playback/report/PlaybackProgressTracker.kt",
         "shared/src/commonMain/kotlin/com/edde746/plezy/presentation/settings/SettingsText.kt",
@@ -105,6 +112,7 @@ ALLOWED_UPSTREAM_HOOK_FILES = frozenset(
 )
 
 FORBIDDEN_ANDROID_PLATFORM_TOKENS = (
+    "internal open class AndroidPlatform",
     "com.edde746.plezy.shield",
     "ShieldCustomPrefs",
     "ShieldMemoryOptimizer",
@@ -155,16 +163,11 @@ def check_static_invariants(root: Path = ROOT) -> list[str]:
         errors.append(f"Missing {ANDROID_PLATFORM_PATH}")
     else:
         text = android_platform.read_text(encoding="utf-8")
-        if "internal open class AndroidPlatform(" not in text:
-            errors.append(
-                f"{ANDROID_PLATFORM_PATH}: expected 'internal open class AndroidPlatform(' "
-                "so ShieldAndroidPlatform can isolate overrides"
-            )
         for token in FORBIDDEN_ANDROID_PLATFORM_TOKENS:
             if token in text:
                 errors.append(
-                    f"{ANDROID_PLATFORM_PATH}: forbidden Shield reference {token!r} "
-                    "(keep all Shield overrides inside ShieldAndroidPlatform.kt)"
+                    f"{ANDROID_PLATFORM_PATH}: forbidden fork modification {token!r} "
+                    "(keep AndroidPlatform.kt 100% unmodified and decorate via ShieldAndroidPlatform.kt)"
                 )
 
     plezy_app = root / PLEZY_APPLICATION_PATH
@@ -180,8 +183,17 @@ def check_static_invariants(root: Path = ROOT) -> list[str]:
         errors.append(f"Missing {SHIELD_PLATFORM_PATH}")
     else:
         shield_text = shield_platform.read_text(encoding="utf-8")
-        if ": AndroidPlatform(" not in shield_text:
-            errors.append(f"{SHIELD_PLATFORM_PATH}: must subclass AndroidPlatform")
+        if ": PlezyPlatform by delegate" not in shield_text:
+            errors.append(f"{SHIELD_PLATFORM_PATH}: must decorate AndroidPlatform via ': PlezyPlatform by delegate'")
+        if "override val installation: Installation?" not in shield_text:
+            errors.append(
+                f"{SHIELD_PLATFORM_PATH}: must explicitly override 'installation' so delegated updates use AndroidOta"
+            )
+        for composable in ("override fun VideoSurface(", "override fun AppIconPreview("):
+            if composable not in shield_text:
+                errors.append(
+                    f"{SHIELD_PLATFORM_PATH}: must explicitly forward @Composable method {composable!r} to delegate"
+                )
 
     ha_sync = root / HA_SYNC_PATH
     if not ha_sync.is_file():
@@ -259,7 +271,7 @@ def check_upstream_diff_surface(root: Path, base_ref: str) -> list[str]:
     changed_files = [line.strip() for line in changed_res.stdout.splitlines() if line.strip()]
     for path in changed_files:
         if _matches_any(path, FORBIDDEN_UPSTREAM_CORE_GLOBS):
-            errors.append(f"Forbidden direct edit to core upstream player/surface file: {path}")
+            errors.append(f"Forbidden direct edit to core upstream player/surface/platform file: {path}")
             continue
         if _matches_any(path, FORK_OWNED_GLOBS) or path in ALLOWED_UPSTREAM_HOOK_FILES:
             continue
@@ -269,8 +281,9 @@ def check_upstream_diff_surface(root: Path, base_ref: str) -> list[str]:
         )
 
     for guarded_path, max_lines in (
-        (ANDROID_PLATFORM_PATH, MAX_ANDROID_PLATFORM_CHANGED_LINES),
         (PLEZY_APPLICATION_PATH, MAX_PLEZY_APPLICATION_CHANGED_LINES),
+        (PRODUCT_APP_PATH, MAX_PRODUCT_APP_CHANGED_LINES),
+        (PLEZY_ACTIVITY_PATH, MAX_PLEZY_ACTIVITY_CHANGED_LINES),
     ):
         if guarded_path in changed_files:
             diff_res = _git(root, "diff", "-U0", base_ref, "--", guarded_path)

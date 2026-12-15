@@ -29,7 +29,15 @@ def _seed_minimal_repo(root: Path) -> None:
         encoding="utf-8",
     )
     (root / guard.PLEZY_APPLICATION_PATH).write_text(
-        "package com.edde746.plezy\nval p = AndroidPlatform(this)\n",
+        "package com.edde746.plezy\nval platform = AndroidPlatform(this)\n",
+        encoding="utf-8",
+    )
+    (root / guard.PRODUCT_APP_PATH).write_text(
+        "package com.edde746.plezy\nclass ProductApp(platform: AndroidPlatform)\n",
+        encoding="utf-8",
+    )
+    (root / guard.PLEZY_ACTIVITY_PATH).write_text(
+        "package com.edde746.plezy\nfun render() = PlezyRoot(plezy.platform)\n",
         encoding="utf-8",
     )
     (root / "android/app/src/main/kotlin/com/edde746/plezy/PlezyMpvEngine.kt").write_text(
@@ -40,20 +48,32 @@ def _seed_minimal_repo(root: Path) -> None:
     _git(root, "commit", "-m", "upstream base")
     _git(root, "update-ref", "refs/upstream-tags/3.0.0-beta.9", "HEAD")
 
-    # Apply clean fork customizations
+    # Apply clean delegation-based fork customizations (AndroidPlatform.kt untouched!)
     (root / ".upstream-base").write_text("3.0.0-beta.9\n", encoding="utf-8")
     (root / "AGENTS.md").write_text("# Plezy-Shield\n", encoding="utf-8")
     (root / ".agents/rules/shield-isolation.md").write_text("---\ntrigger: always_on\n---\n", encoding="utf-8")
-    (root / guard.ANDROID_PLATFORM_PATH).write_text(
-        "package com.edde746.plezy\ninternal open class AndroidPlatform(c: Any)\n",
+    (root / guard.PLEZY_APPLICATION_PATH).write_text(
+        "package com.edde746.plezy\n"
+        "import com.edde746.plezy.shield.ShieldAndroidPlatform\n"
+        "val platform = AndroidPlatform(this)\n"
+        "val plezyPlatform = ShieldAndroidPlatform(this, platform)\n",
         encoding="utf-8",
     )
-    (root / guard.PLEZY_APPLICATION_PATH).write_text(
-        "package com.edde746.plezy\nimport com.edde746.plezy.shield.ShieldAndroidPlatform\nval p = ShieldAndroidPlatform(this)\n",
+    (root / guard.PRODUCT_APP_PATH).write_text(
+        "package com.edde746.plezy\nclass ProductApp(platform: AndroidPlatform, plezyPlatform: PlezyPlatform = platform)\n",
+        encoding="utf-8",
+    )
+    (root / guard.PLEZY_ACTIVITY_PATH).write_text(
+        "package com.edde746.plezy\nfun render() = PlezyRoot(plezy.plezyPlatform)\n",
         encoding="utf-8",
     )
     (root / guard.SHIELD_PLATFORM_PATH).write_text(
-        "package com.edde746.plezy.shield\nclass ShieldAndroidPlatform(c: Any) : AndroidPlatform(c)\n",
+        "package com.edde746.plezy.shield\n"
+        "class ShieldAndroidPlatform(c: Any, private val delegate: AndroidPlatform) : PlezyPlatform by delegate {\n"
+        "  override val installation: Installation? get() = updates?.installation\n"
+        "  override fun VideoSurface(engine: PlayerEngine, modifier: Modifier) = delegate.VideoSurface(engine, modifier)\n"
+        "  override fun AppIconPreview(id: String, modifier: Modifier) = delegate.AppIconPreview(id, modifier)\n"
+        "}\n",
         encoding="utf-8",
     )
     (root / guard.HA_SYNC_PATH).write_text(
@@ -73,20 +93,31 @@ class ForkIsolationGuardTests(unittest.TestCase):
             self.assertEqual(guard.check_static_invariants(root), [])
             self.assertEqual(guard.check_upstream_diff_surface(root, "refs/upstream-tags/3.0.0-beta.9"), [])
 
-    def test_rejects_shield_logic_in_android_platform(self) -> None:
+    def test_rejects_any_edit_to_android_platform(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _seed_minimal_repo(root)
             (root / guard.ANDROID_PLATFORM_PATH).write_text(
-                "package com.edde746.plezy\n"
-                "import com.edde746.plezy.shield.ShieldCustomPrefs\n"
-                "internal open class AndroidPlatform(c: Any) { val x = ShieldCustomPrefs }\n",
+                "package com.edde746.plezy\ninternal open class AndroidPlatform(c: Any)\n",
                 encoding="utf-8",
             )
             static_errors = guard.check_static_invariants(root)
-            self.assertTrue(any("forbidden Shield reference" in e for e in static_errors))
+            self.assertTrue(any("forbidden fork modification" in e for e in static_errors))
             diff_errors = guard.check_upstream_diff_surface(root, "refs/upstream-tags/3.0.0-beta.9")
-            self.assertTrue(any("exceeds strict isolation cap" in e for e in diff_errors))
+            self.assertTrue(any("Forbidden direct edit" in e for e in diff_errors))
+
+    def test_rejects_missing_installation_or_composable_forwarding(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _seed_minimal_repo(root)
+            (root / guard.SHIELD_PLATFORM_PATH).write_text(
+                "package com.edde746.plezy.shield\n"
+                "class ShieldAndroidPlatform(c: Any, private val delegate: AndroidPlatform) : PlezyPlatform by delegate\n",
+                encoding="utf-8",
+            )
+            static_errors = guard.check_static_invariants(root)
+            self.assertTrue(any("installation" in e for e in static_errors))
+            self.assertTrue(any("VideoSurface" in e for e in static_errors))
 
     def test_rejects_forbidden_core_player_file_edit(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

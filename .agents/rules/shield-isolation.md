@@ -5,7 +5,7 @@ trigger: always_on
 # Plezy-Shield Upstream Isolation Rules (Plezy 3.0 Native KMP + Compose)
 
 1. **Never modify core upstream player or surface files directly** (`PlezyMpvEngine.kt`, `MpvPlayerEngine.kt`, `DemuxerBudget.kt`, `OsdPlanePolicy.kt`, `AndroidPlaybackOutput.kt`, `MpvVideoView.kt`, `DecoderHoldGate.kt`, `DisplayHdr.kt`).
-2. **Keep all NVIDIA Shield TV & fork platform overrides isolated** under `android/app/src/main/kotlin/com/edde746/plezy/shield/` (`ShieldAndroidPlatform.kt`, `ShieldCustomPrefs.kt`, `ShieldMemoryOptimizer.kt`), subclassing `AndroidPlatform` (`internal open class`) wired once in `PlezyApplication.kt`. Never patch `AndroidPlatform.kt` method bodies directly.
+2. **Keep all NVIDIA Shield TV & fork platform overrides isolated** under `android/app/src/main/kotlin/com/edde746/plezy/shield/` (`ShieldAndroidPlatform.kt`, `ShieldCustomPrefs.kt`, `ShieldMemoryOptimizer.kt`), decorating `AndroidPlatform` via `PlezyPlatform by delegate` (wired in `PlezyApplication.kt`, `ProductApp.kt`, and `PlezyActivity.kt`). Keep upstream `AndroidPlatform.kt` 100% unmodified.
 3. **Keep upstream UI and playback hooks minimal:**
    - Settings UI lives in `android/.../shield/ShieldCustomSettingsSection.kt` via `PlezyPlatform.CustomSettingsSection` (`SettingsScreen.kt`).
    - Home Assistant lifecycle hooks pass through `HomeAssistantSyncBridge` (`PlaybackProgressTracker.kt`) into `AndroidHomeAssistantSync.kt`.

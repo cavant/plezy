@@ -164,9 +164,9 @@ class PlezyActivity : ComponentActivity() {
                         PlezyTheme { StartupFailureScreen(failure, ::recreate, ::resetData) }
                     } else if (product != null) {
                         // The splash leaves the launch screen, in the colour restored above, on display.
-                        PlezyRoot(product.root, plezy.platform, modifier, transparentWhileLoading = true, onResetData = ::resetData)
+                        PlezyRoot(product.root, plezy.plezyPlatform, modifier, transparentWhileLoading = true, onResetData = ::resetData)
                     } else {
-                        launch?.devApp?.let { PlezyApp(it, plezy.platform, modifier) }
+                        launch?.devApp?.let { PlezyApp(it, plezy.plezyPlatform, modifier) }
                     }
                 }
             }

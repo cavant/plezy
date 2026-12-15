@@ -35,6 +35,7 @@ import com.edde746.plezy.playback.SystemMediaAccessibility
 import com.edde746.plezy.shield.ShieldAndroidPlatform
 import com.edde746.plezy.strings.InterfaceLocale
 import com.edde746.plezy.strings.SystemLanguageSetting
+import com.edde746.plezy.ui.app.PlezyPlatform
 import com.edde746.plezy.ui.probe.LayoutProbe
 import com.edde746.plezy.ui.probe.PerfProbe
 
@@ -44,7 +45,8 @@ import com.edde746.plezy.ui.probe.PerfProbe
  * hears the system's settings ([SystemInputs]) and the default network ([network]) from its start, whatever starts it.
  */
 class PlezyApplication : Application() {
-    internal val platform: AndroidPlatform by lazy { ShieldAndroidPlatform(this, downloads) }
+    internal val platform: AndroidPlatform by lazy { AndroidPlatform(this, downloads) }
+    internal val plezyPlatform: PlezyPlatform by lazy { ShieldAndroidPlatform(this, platform) }
 
     /** As shown in About. */
     internal val version: String by lazy { packageManager.getPackageInfo(packageName, 0).versionName ?: "dev" }
@@ -55,7 +57,7 @@ class PlezyApplication : Application() {
     // A debug launch may slow the product's start. The product keeps its language in the system's settings too.
     private val productApp = lazy {
         if (Build.VERSION.SDK_INT >= 33) keepLanguageInSystemSettings()
-        ProductApp(this, platform, version, flavor, network, testLaunch?.slowStartMillis ?: 0)
+        ProductApp(this, platform, version, flavor, network, testLaunch?.slowStartMillis ?: 0, plezyPlatform)
     }
 
     internal val product: ProductApp by productApp

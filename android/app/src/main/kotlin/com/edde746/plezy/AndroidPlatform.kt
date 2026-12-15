@@ -101,7 +101,7 @@ import kotlin.time.Duration.Companion.milliseconds
  * reach mpv before its first file. It shows in the media session ([mediaControls]) and follows the output plan
  * ([AndroidPlaybackOutput]).
  */
-internal open class AndroidPlatform(context: Context, override val downloads: AndroidDownloads) : PlezyPlatform {
+internal class AndroidPlatform(context: Context, override val downloads: AndroidDownloads) : PlezyPlatform {
     private val context: Context = context.applicationContext
 
     /** The activity showing the app, while one does. */

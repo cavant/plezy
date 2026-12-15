@@ -20,7 +20,7 @@ To ensure upstream 3.x beta and stable releases (`edde746/plezy`) auto-merge wit
 
 | Custom Module | Purpose |
 | :--- | :--- |
-| `android/app/src/main/kotlin/com/edde746/plezy/shield/ShieldAndroidPlatform.kt` | Isolated `AndroidPlatform` subclass carrying `lowEndHardware` threshold, OTA `updates`, `CustomSettingsSection`, HA bridge init, and `createPlayback` MPV/RAM hooks so upstream `AndroidPlatform.kt` stays untouched apart from `open class`. |
+| `android/app/src/main/kotlin/com/edde746/plezy/shield/ShieldAndroidPlatform.kt` | Isolated `PlezyPlatform by delegate` decorator around `AndroidPlatform` carrying `lowEndHardware` threshold, OTA `updates` + `installation`, `CustomSettingsSection`, HA bridge init, and `createPlayback` MPV/RAM hooks so upstream `AndroidPlatform.kt` stays 100% unmodified. |
 | `android/app/src/main/kotlin/com/edde746/plezy/shield/ShieldCustomPrefs.kt` | Persists `shieldOptimizationEnabled` (defaults `isTv`), granular sub-toggles (`mpvQueueTuningEnabled`, `demuxerBudgetMb` 64/48 MiB, `shaderBypassEnabled`, `autoRamTrimEnabled`), and HA webhook settings in `plezy_shield_custom` prefs. Generates extra libmpv options (`vd-queue-*`, `demuxer-max-bytes`, `cache-pause-initial=yes`, `glsl-shaders=`). |
 | `android/app/src/main/kotlin/com/edde746/plezy/shield/ShieldMemoryOptimizer.kt` | Native Android TV background process trimmer (protecting Projectivy, Button Remapper, Audiobookshelf, Nova, NVIDIA/Tegra services, default launcher, and accessibility services; skipping Android 14+ non-TV cross-app kills) and `DeviceInfo` collector. |
 | `android/app/src/main/kotlin/com/edde746/plezy/shield/ShieldCustomSettingsSection.kt` | Native Jetpack Compose settings groups rendered in **Settings > General** via `PlezyPlatform.CustomSettingsSection`. |
@@ -29,7 +29,7 @@ To ensure upstream 3.x beta and stable releases (`edde746/plezy`) auto-merge wit
 | `shared/.../presentation/theme/Palette.kt` & `SettingEnums.kt` | Custom themes: Moonlight, Material You, Plex Classic Amber, Cinema Crimson. |
 
 > [!IMPORTANT]
-> Never edit core upstream player, surface, or `AndroidPlatform.kt` method bodies (`PlezyMpvEngine.kt`, `AndroidPlaybackOutput.kt`, etc.) directly. Keep all Shield/fork platform overrides inside `android/.../shield/ShieldAndroidPlatform.kt` (subclassing `internal open class AndroidPlatform`). Enforced mechanically by `tools/check_fork_isolation.py`.
+> Never edit core upstream player, surface, or `AndroidPlatform.kt` (`PlezyMpvEngine.kt`, `AndroidPlaybackOutput.kt`, etc.) directly. Keep all Shield/fork platform overrides inside `android/.../shield/ShieldAndroidPlatform.kt` (`PlezyPlatform by delegate`). Enforced mechanically by `tools/check_fork_isolation.py`.
 
 ---
 
