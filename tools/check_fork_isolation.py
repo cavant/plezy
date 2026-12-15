@@ -35,6 +35,7 @@ ANDROID_PLATFORM_PATH = "android/app/src/main/kotlin/com/edde746/plezy/AndroidPl
 PLEZY_APPLICATION_PATH = "android/app/src/main/kotlin/com/edde746/plezy/PlezyApplication.kt"
 PRODUCT_APP_PATH = "android/app/src/main/kotlin/com/edde746/plezy/ProductApp.kt"
 PLEZY_ACTIVITY_PATH = "android/app/src/main/kotlin/com/edde746/plezy/PlezyActivity.kt"
+PLEZY_PLATFORM_INTERFACE_PATH = "ui-compose/src/commonMain/kotlin/com/edde746/plezy/ui/app/PlezyPlatform.kt"
 SHIELD_PLATFORM_PATH = "android/app/src/main/kotlin/com/edde746/plezy/shield/ShieldAndroidPlatform.kt"
 HA_SYNC_PATH = "android/app/src/main/kotlin/com/edde746/plezy/shield/AndroidHomeAssistantSync.kt"
 
@@ -189,10 +190,19 @@ def check_static_invariants(root: Path = ROOT) -> list[str]:
             errors.append(
                 f"{SHIELD_PLATFORM_PATH}: must explicitly override 'installation' so delegated updates use AndroidOta"
             )
-        for composable in ("override fun VideoSurface(", "override fun AppIconPreview("):
-            if composable not in shield_text:
+        required_composables = ["VideoSurface", "AppIconPreview", "CustomSettingsSection"]
+        plezy_iface = root / PLEZY_PLATFORM_INTERFACE_PATH
+        if plezy_iface.is_file():
+            iface_text = plezy_iface.read_text(encoding="utf-8")
+            discovered = re.findall(r"@Composable\s+(?:override\s+)?fun\s+([A-Za-z0-9_]+)\s*\(", iface_text)
+            for name in discovered:
+                if name not in required_composables:
+                    required_composables.append(name)
+        for name in required_composables:
+            if f"override fun {name}(" not in shield_text:
                 errors.append(
-                    f"{SHIELD_PLATFORM_PATH}: must explicitly forward @Composable method {composable!r} to delegate"
+                    f"{SHIELD_PLATFORM_PATH}: must explicitly override/forward @Composable method 'override fun {name}(' "
+                    "(Compose compiler requires explicit forwarding on `by delegate` classes)"
                 )
 
     ha_sync = root / HA_SYNC_PATH

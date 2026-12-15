@@ -21,14 +21,6 @@ on:
       - 'version.xcconfig'
       - 'settings.gradle.kts'
       - '.upstream-base'
-      - 'tools/ci_*.sh'
-      - 'tools/test_ci_*.sh'
-      - 'tools/check_fork_isolation.py'
-      - 'tools/test_check_fork_isolation.py'
-      - 'tools/check_toolchain_parity.py'
-      - 'tools/test_check_toolchain_parity.py'
-      - '.github/workflows/build-and-sign.yml'
-      - '.github/workflows/fork-guardrails.yml'
 
 permissions:
   contents: write

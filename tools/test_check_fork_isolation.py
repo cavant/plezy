@@ -22,7 +22,18 @@ def _seed_minimal_repo(root: Path) -> None:
 
     (root / "android/app/src/main/kotlin/com/edde746/plezy/shield").mkdir(parents=True)
     (root / "android/app/src/main/kotlin/com/edde746/plezy/output").mkdir(parents=True)
+    (root / "ui-compose/src/commonMain/kotlin/com/edde746/plezy/ui/app").mkdir(parents=True)
     (root / ".agents/rules").mkdir(parents=True)
+
+    (root / guard.PLEZY_PLATFORM_INTERFACE_PATH).write_text(
+        "package com.edde746.plezy.ui.app\n"
+        "interface PlezyPlatform {\n"
+        "  @Composable\n  fun VideoSurface(engine: Any, modifier: Any)\n"
+        "  @Composable\n  fun AppIconPreview(id: String, modifier: Any) {}\n"
+        "  @Composable\n  fun CustomSettingsSection(onMessage: (String, Boolean) -> Unit) {}\n"
+        "}\n",
+        encoding="utf-8",
+    )
 
     (root / guard.ANDROID_PLATFORM_PATH).write_text(
         "package com.edde746.plezy\ninternal class AndroidPlatform(c: Any)\n",
@@ -73,6 +84,7 @@ def _seed_minimal_repo(root: Path) -> None:
         "  override val installation: Installation? get() = updates?.installation\n"
         "  override fun VideoSurface(engine: PlayerEngine, modifier: Modifier) = delegate.VideoSurface(engine, modifier)\n"
         "  override fun AppIconPreview(id: String, modifier: Modifier) = delegate.AppIconPreview(id, modifier)\n"
+        "  override fun CustomSettingsSection(onMessage: (String, Boolean) -> Unit) {}\n"
         "}\n",
         encoding="utf-8",
     )
@@ -118,6 +130,21 @@ class ForkIsolationGuardTests(unittest.TestCase):
             static_errors = guard.check_static_invariants(root)
             self.assertTrue(any("installation" in e for e in static_errors))
             self.assertTrue(any("VideoSurface" in e for e in static_errors))
+
+    def test_detects_new_upstream_composable_method_missing_forwarding(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _seed_minimal_repo(root)
+            iface = root / guard.PLEZY_PLATFORM_INTERFACE_PATH
+            iface.write_text(
+                iface.read_text(encoding="utf-8").replace(
+                    "}\n",
+                    "  @Composable\n  fun FutureOverlayWidget() {}\n}\n",
+                ),
+                encoding="utf-8",
+            )
+            static_errors = guard.check_static_invariants(root)
+            self.assertTrue(any("FutureOverlayWidget" in e for e in static_errors))
 
     def test_rejects_forbidden_core_player_file_edit(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
