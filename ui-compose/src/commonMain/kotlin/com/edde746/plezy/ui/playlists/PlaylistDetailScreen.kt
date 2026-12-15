@@ -81,10 +81,10 @@ import com.edde746.plezy.ui.components.menuGestures
 import com.edde746.plezy.ui.components.rememberReorderState
 import com.edde746.plezy.ui.components.reorderDrag
 import com.edde746.plezy.ui.components.reorderItem
-import com.edde746.plezy.ui.focus.FocusMemory
-import com.edde746.plezy.ui.focus.RestoreFocus
-import com.edde746.plezy.ui.focus.rememberFocus
-import com.edde746.plezy.ui.focus.rememberFocusMemory
+import dev.edde746.focus.FocusMemory
+import dev.edde746.focus.RestoreFocus
+import dev.edde746.focus.rememberFocus
+import dev.edde746.focus.rememberFocusMemory
 import com.edde746.plezy.ui.icons.PlezyIcons
 import com.edde746.plezy.ui.navigation.statusBarOverlap
 import com.edde746.plezy.ui.probe.layoutProbe
@@ -331,7 +331,6 @@ private fun PlaylistRowItem(
     focus: Modifier,
     handle: Modifier,
 ) {
-    val handleFocus = remember { FocusRequester() }
     val rowFocus = remember { FocusRequester() }
     val removeFocus = remember { FocusRequester() }
     val arrows = editing && LocalWindowLayout.current.formFactor == FormFactor.TV
@@ -339,31 +338,9 @@ private fun PlaylistRowItem(
     val entry = @Composable { placement: Modifier ->
         Row(placement.fillMaxWidth().editRowFrame(editing, moving), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(EditRowGap)) {
             if (editing && !arrows) {
-                handles.Register(index, handleFocus)
-                PlezyIconButton(
-                    if (moving) PlezyIcons.SwapVert else PlezyIcons.DragIndicator,
-                    T.libraries.dragToReorderNamed(row.card.title),
-                    {
-                        if (moving) {
-                            store.confirmMove()
-                        } else {
-                            store.startMove(index)
-                            handleFocus.requestFocus()
-                        }
-                    },
-                    handle
-                        .focusRequester(handleFocus)
-                        .onPreviewKeyEvent { event ->
-                            if (!moving || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                            when (event.key) {
-                                Key.DirectionUp -> store.step(-1).let { true }
-                                Key.DirectionDown -> store.step(1).let { true }
-                                else -> false
-                            }
-                        }
-                        .layoutProbe("playlist.row.$index.handle"),
-                    style = IconButtonStyle.PLAIN,
-                    enabled = editable || moving,
+                ReorderHandleButton(
+                    index, row.name, moving, editable || moving, handles, "playlist.row.$index.handle", handle,
+                    { store.startMove(index) }, store::confirmMove, store::step,
                 )
             }
             EpisodeListRow(
@@ -393,7 +370,7 @@ private fun PlaylistRowItem(
     }
     if (!arrows) return entry(modifier)
     handles.Register(index, rowFocus)
-    val name = isolate(row.card.title)
+    val name = isolate(row.name)
     val actions = OrderedRowActions(
         moveUp = ItemMenuEntry(T.libraries.moveUp, "up", icon = PlezyIcons.ArrowUpward) { store.move(index, index - 1) },
         moveDown = ItemMenuEntry(T.libraries.moveDown, "down", icon = PlezyIcons.ArrowDownward) { store.move(index, index + 1) },
@@ -418,3 +395,40 @@ internal val EditRowGap = 12.dp
 @Composable
 internal fun Modifier.editRowFrame(editing: Boolean, moving: Boolean): Modifier =
     if (!editing) this else (if (moving) background(PlezyColors.HoverTint, RoundedCornerShape(12.dp)) else this).padding(horizontal = 4.dp)
+
+@Composable
+internal fun ReorderHandleButton(
+    index: Int,
+    label: String,
+    moving: Boolean,
+    enabled: Boolean,
+    handles: EditHandles,
+    probe: String,
+    modifier: Modifier,
+    onStartMove: () -> Unit,
+    onConfirmMove: () -> Unit,
+    onStep: (Int) -> Unit,
+) {
+    val handleFocus = remember { FocusRequester() }
+    handles.Register(index, handleFocus)
+    PlezyIconButton(
+        if (moving) PlezyIcons.SwapVert else PlezyIcons.DragIndicator,
+        T.libraries.dragToReorderNamed(label),
+        {
+            if (moving) onConfirmMove() else { onStartMove(); handleFocus.requestFocus() }
+        },
+        modifier
+            .focusRequester(handleFocus)
+            .onPreviewKeyEvent { event ->
+                if (!moving || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (event.key) {
+                    Key.DirectionUp -> onStep(-1).let { true }
+                    Key.DirectionDown -> onStep(1).let { true }
+                    else -> false
+                }
+            }
+            .layoutProbe(probe),
+        style = IconButtonStyle.PLAIN,
+        enabled = enabled,
+    )
+}

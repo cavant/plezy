@@ -20,11 +20,11 @@ import com.edde746.plezy.livetv.liveTvChannelItem
 import com.edde746.plezy.model.MediaSubtitleTrack
 import com.edde746.plezy.model.ServerId
 import com.edde746.plezy.playback.PlaybackFailure
-import com.edde746.plezy.playback.PlaybackOptions
-import com.edde746.plezy.playback.TrackKind
 import com.edde746.plezy.playback.session.ScriptedEngine
 import com.edde746.plezy.servers.LiveTvServerEntry
 import com.edde746.plezy.strings.T
+import dev.edde746.mpv.engine.PlaybackOptions
+import dev.edde746.mpv.engine.TrackKind
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
@@ -229,6 +229,23 @@ class LivePlayerSessionTest {
         rig.advance(3.seconds)
         assertEquals(listOf(LiveTimelineState.PLAYING), rig.sessions.getValue("ch-2").states, "the heartbeat follows the new channel")
         assertEquals(listOf(LiveTimelineState.STOPPED), rig.sessions.getValue("ch-1").states)
+    }
+
+    @Test
+    fun aZapMovesWhatPlaysOnToTheChannelTunedOnceItsStreamPlays() = runTest {
+        val rig = Rig(this)
+        rig.session
+        runCurrent()
+        assertEquals("ch-1", rig.session.playing.channel.key)
+
+        rig.session.playNextEpisode()
+        runCurrent()
+        with(rig.session.playing) {
+            assertEquals("ch-2", channel.key)
+            assertEquals("ch-2", item.id)
+            assertEquals(ServerId("srv-1"), serverId)
+            assertEquals("dvr-1", dvrKey)
+        }
     }
 
     @Test
@@ -679,6 +696,6 @@ class LivePlayerSessionTest {
 
     private companion object {
         const val NOW = 1_800_000_000L
-        val OPTIONS = PlaybackOptions(hwdec = "no", demuxerMaxBytes = 1, demuxerMaxBackBytes = 1)
+        val OPTIONS = PlaybackOptions(hwdec = "no", demuxerMaxBytes = 1, demuxerMaxBackBytes = 1, cacheAutomatic = false)
     }
 }

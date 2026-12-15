@@ -6,11 +6,11 @@ import com.edde746.plezy.data.settings.SkipMode
 import com.edde746.plezy.input.VideoClickAction
 import com.edde746.plezy.model.MediaFileInfo
 import com.edde746.plezy.model.MediaItem
-import com.edde746.plezy.playback.EngineState
 import com.edde746.plezy.playback.PlaybackFailure
-import com.edde746.plezy.playback.SkipKind
-import com.edde746.plezy.playback.SkipSegment
-import com.edde746.plezy.playback.TrackKind
+import dev.edde746.mpv.engine.EngineState
+import dev.edde746.mpv.engine.SkipKind
+import dev.edde746.mpv.engine.SkipSegment
+import dev.edde746.mpv.engine.TrackKind
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.time.DurationUnit
 import kotlin.time.TimeMark
@@ -98,7 +98,7 @@ interface PlayerSession {
      */
     fun cycleSourceSubtitles() {}
 
-    /** Retry a file the server refused to play as it is ([PlaybackFailure.ServerLimit]) transcoded, at the position. */
+    /** Plays a file whose direct play failed ([PlaybackFailure.transcodeOffered]) transcoded instead, at the position. */
     fun forceTranscode() {}
 
     /** Play [SessionInfo.queue]'s entry [key]. */
@@ -234,8 +234,8 @@ data class QueueEntry(
  *   support can't be seeked in either, but its duration stays put, and a still image has no duration and its position
  *   stays put), latched for the file. Nothing seeks outside [liveWindow], nothing about the position is saved, and no
  *   credits, skip or up next show.
- * @param liveWindow the live file's rewind window, read from its HLS playlist: set while the playlist reaches at least
- *   [LiveWindow.MIN_SECONDS] back and hasn't ended (`#EXT-X-ENDLIST`), from the file's first frame; null otherwise.
+ * @param liveWindow the live file's rewind window, read from its HLS playlist: set while the playlist reaches far enough
+ *   back and hasn't ended (`#EXT-X-ENDLIST`), from the file's first frame; null otherwise.
  * @param versions the video's versions; [versionIndex] the one playing. Fewer than two: nothing to choose.
  * @param quality the quality column; null where there is nothing to choose (no transcoding, live, a download).
  * @param transcoding the server transcodes the video playing.
@@ -264,6 +264,8 @@ data class QueueEntry(
  *   the video may play out what it buffered, but nothing starts the next item for the viewer.
  * @param nextFailures how often the next item, started by the end of the video, failed to open because its server
  *   didn't answer: each one offers it again ([com.edde746.plezy.playback.session.playNextRetryPresentation]).
+ * @param connectionLost the video waits for data from its server, and that server didn't answer when asked as the wait
+ *   began: the stream keeps reconnecting meanwhile. False again once the stream plays.
  */
 data class SessionInfo(
     val title: String,
@@ -306,6 +308,7 @@ data class SessionInfo(
     val ended: Boolean = false,
     val stoppedByServer: Boolean = false,
     val nextFailures: Int = 0,
+    val connectionLost: Boolean = false,
 )
 
 /**
@@ -348,9 +351,6 @@ data class LiveWindow(
     fun atEdge(behindSeconds: Double): Boolean = behindSeconds <= EDGE_SEGMENTS * segmentSeconds
 
     companion object {
-        /** The shortest window that rewinds: a playlist that reaches less far back plays as live without one. */
-        const val MIN_SECONDS = 30.0
-
         const val EDGE_SEGMENTS = 4
     }
 }

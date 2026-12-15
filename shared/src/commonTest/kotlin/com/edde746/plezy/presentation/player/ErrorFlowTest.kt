@@ -4,11 +4,11 @@ import com.edde746.plezy.input.InputKey
 import com.edde746.plezy.input.InputProfile
 import com.edde746.plezy.input.PlayerCommand
 import com.edde746.plezy.input.PlayerMenu
-import com.edde746.plezy.playback.EngineError
-import com.edde746.plezy.playback.EngineErrorKind
 import com.edde746.plezy.playback.PlaybackFailure
 import com.edde746.plezy.playback.session.NextEpisode
 import com.edde746.plezy.strings.T
+import dev.edde746.mpv.engine.EngineError
+import dev.edde746.mpv.engine.EngineErrorKind
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -189,6 +189,40 @@ class ErrorFlowTest {
         assertEquals(PlaybackStatus.PAUSED, state.status)
         assertNull(state.loadingText)
         assertEquals("Play", state.playPauseLabel)
+    }
+
+    @Test
+    fun aLostConnectionIsToldAndKeepsTheControlsUpUntilItEnds() = playerTest {
+        playing()
+        engineState { it.copy(buffering = true) }
+        advance(10.seconds)
+        assertFalse(state.controlsVisible)
+        sessionInfo { it.copy(connectionLost = true) }
+        assertEquals(PlaybackStatus.BUFFERING, state.status)
+        assertEquals(T.player.connectionLost, state.loadingText)
+        assertTrue(state.controlsVisible, "Close is in reach")
+        advance(10.seconds)
+        assertTrue(state.controlsVisible)
+        sessionInfo { it.copy(connectionLost = false) }
+        assertEquals("Buffering…", state.loadingText)
+        advance(10.seconds)
+        assertFalse(state.controlsVisible)
+    }
+
+    @Test
+    fun aDirectPlayThePlayerCouldntDecodeOffersTranscodingInsteadOfRetry() = playerTest {
+        playing()
+        sessionInfo { it.copy(failure = PlaybackFailure.Engine(EngineError("no video", kind = EngineErrorKind.DECODE), transcodeOffered = true)) }
+        assertEquals(T.player.error.title, state.error?.title)
+        assertEquals(T.player.error.cantDecode, state.error?.message)
+        assertEquals(listOf(ErrorAction.TRANSCODE to true, ErrorAction.CLOSE to false), state.errorButtons)
+        dispatch(PlayerCommand.ForceTranscode)
+        assertEquals("transcode", session.actions.last())
+
+        sessionInfo { it.copy(failure = PlaybackFailure.Engine(EngineError("no video", kind = EngineErrorKind.DECODE))) }
+        assertEquals(listOf(ErrorAction.RETRY to true, ErrorAction.CLOSE to false), state.errorButtons)
+        dispatch(PlayerCommand.ForceTranscode)
+        assertEquals(1, session.actions.count { it == "transcode" })
     }
 
     /** The card's buttons by action, each with whether it is the primary one. */

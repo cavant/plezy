@@ -8,11 +8,11 @@ import com.edde746.plezy.input.KeyModifiers
 import com.edde746.plezy.input.KeySource
 import com.edde746.plezy.input.PlayerCommand
 import com.edde746.plezy.input.PlayerMenu
-import com.edde746.plezy.playback.Chapter
-import com.edde746.plezy.playback.Track
-import com.edde746.plezy.playback.TrackKind
 import com.edde746.plezy.playback.session.NextEpisode
 import com.edde746.plezy.playback.session.SourceTrack
+import dev.edde746.mpv.engine.Chapter
+import dev.edde746.mpv.engine.Track
+import dev.edde746.mpv.engine.TrackKind
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
@@ -73,6 +73,29 @@ class KeysStoreTest {
         assertFalse(state.controlsVisible)
         assertEquals(1, engine.seeks.size)
     }
+
+    @Test
+    fun inForceTvModeTheDesktopsArrowsBringTheControlsUpAsARemoteDoes() = playerTest(preferences = PlayerChoices(forceTvMode = true)) {
+        playing()
+        engineState { it.copy(volume = 50.0) }
+        dispatch(PlayerCommand.HideControls)
+        assertTrue(press(InputKey.UP))
+        assertTrue(state.controlsVisible, "Up shows the controls")
+        dispatch(PlayerCommand.HideControls)
+        assertTrue(press(InputKey.DOWN))
+        assertTrue(state.controlsVisible, "Down shows the controls")
+        assertTrue(engine.volumes.isEmpty(), "no volume shortcut")
+        assertTrue(engine.seeks.isEmpty(), "no seek")
+    }
+
+    @Test
+    fun turningPlayerNavigationOffInForceTvModeKeepsTheArrowShortcuts() =
+        playerTest(preferences = PlayerChoices(forceTvMode = true, playerNavigation = false)) {
+            playing()
+            engineState { it.copy(volume = 50.0) }
+            press(InputKey.UP)
+            assertEquals(listOf(60.0), engine.volumes)
+        }
 
     @Test
     fun aHeldVolumeSliderKeepsDesktopControlsUp() = playerTest {
@@ -556,6 +579,23 @@ class KeysStoreTest {
         press(InputKey.RIGHT, ctrl)
         press(InputKey.LEFT, ctrl)
         assertEquals(listOf(true, false), engine.subtitleSeeks)
+    }
+
+    @Test
+    fun aSubtitleSeekTellsTheRoomWhereItLanded() = playerTest {
+        playing()
+        val watch = FakeWatch(canControl = true, canChangeEpisode = false)
+        store.attachWatch(watch)
+        advance(0.seconds)
+        press(InputKey.RIGHT, KeyModifiers(ctrl = true))
+        assertEquals(listOf(true), engine.subtitleSeeks)
+        assertTrue(watch.seeks.isEmpty(), "the engine picks the line: nothing has landed yet")
+
+        engineState { it.copy(positionSeconds = 112.5, playbackRestarts = it.playbackRestarts + 1) }
+        assertEquals(listOf(112.5), watch.seeks)
+
+        engineState { it.copy(positionSeconds = 130.0, playbackRestarts = it.playbackRestarts + 1) }
+        assertEquals(listOf(112.5), watch.seeks, "a later restart is not this seek")
     }
 
     @Test

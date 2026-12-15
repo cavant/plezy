@@ -4,8 +4,8 @@ import com.edde746.plezy.model.MediaDisplayColorTags
 import com.edde746.plezy.model.MediaDisplayColorType
 import com.edde746.plezy.model.MediaStreamKind
 import com.edde746.plezy.model.MediaVideoRange
-import com.edde746.plezy.playback.SkipKind
 import com.edde746.plezy.playback.session.PlaybackSession
+import dev.edde746.mpv.engine.SkipKind
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -443,6 +443,32 @@ class JellyfinMediaInfoTest {
         assertEquals(listOf("intro", "credits"), extras.markers.map { it.type })
         assertEquals(10_000L to 30_000L, extras.markers[0].startTimeOffset to extras.markers[0].endTimeOffset)
         assertEquals(90_000L to 120_000L, extras.markers[1].startTimeOffset to extras.markers[1].endTimeOffset)
+    }
+
+    @Test fun embyDetectedIntroAndCreditsMarkersBecomeSkipMarkersNotChapters() {
+        val chapters = """[{"Name":"Chapter 1","StartPositionTicks":0,"MarkerType":"Chapter","ChapterIndex":0},
+            {"Name":"","StartPositionTicks":${ticks(62_000)},"MarkerType":"IntroStart"},
+            {"Name":"","StartPositionTicks":${ticks(151_500)},"MarkerType":"IntroEnd"},
+            {"Name":"Chapter 2","StartPositionTicks":${ticks(300_000)},"MarkerType":"Chapter","ChapterIndex":1},
+            {"Name":"","StartPositionTicks":${ticks(1_250_000)},"MarkerType":"CreditsStart"}]"""
+        val extras = JellyfinMediaInfo.playbackExtras(obj("""{"RunTimeTicks":${ticks(1_320_000)},"Chapters":$chapters}"""), "item-1")
+        assertEquals(listOf("intro", "credits"), extras.markers.map { it.type })
+        assertEquals(62_000L to 151_500L, extras.markers[0].startTimeOffset to extras.markers[0].endTimeOffset)
+        assertEquals(1_250_000L to 1_320_000L, extras.markers[1].startTimeOffset to extras.markers[1].endTimeOffset)
+        assertEquals(listOf("Chapter 1", "Chapter 2"), extras.chapters.map { it.title })
+        val source = JellyfinMediaInfo.mediaSourceInfo(obj("""{"Id":"src-1","MediaStreams":[]}"""), Json.parseToJsonElement(chapters).jsonArray)
+        assertEquals(listOf("Chapter 1", "Chapter 2"), source.chapters.map { it.title })
+    }
+
+    @Test fun anEmbyIntroStartWithoutItsEndSkipsNothing() {
+        val extras = JellyfinMediaInfo.playbackExtras(
+            obj(
+                """{"RunTimeTicks":${ticks(1_320_000)},"Chapters":[{"Name":"Chapter 1","StartPositionTicks":0,"MarkerType":"Chapter"},
+                  {"Name":"","StartPositionTicks":${ticks(62_000)},"MarkerType":"IntroStart"}]}""",
+            ),
+            "item-1",
+        )
+        assertTrue(extras.markers.isEmpty())
     }
 
     // File info.

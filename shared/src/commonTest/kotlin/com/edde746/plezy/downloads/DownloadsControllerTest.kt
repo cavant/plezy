@@ -30,6 +30,7 @@ import com.edde746.plezy.strings.T
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -104,13 +105,16 @@ class DownloadsControllerTest {
         h.dms.library.addDownloadOwner("test-profile", "srv:owned-a")
         h.controller.createSyncRule(srv, "show-a", SyncRuleTarget.SHOW, 1)
         h.load()
-        val before = h.controller.changeCount()
 
-        h.controller.setActiveProfileId("profile-b")
+        // On the controller's thread, where the app switches: the reload the switch starts waits until this block ends.
+        withContext(h.dms.main) {
+            val before = h.controller.changeCount()
+            h.controller.setActiveProfileId("profile-b")
 
-        assertTrue(h.controller.downloads.isEmpty())
-        assertTrue(h.controller.syncRules.isEmpty())
-        assertEquals(before + 1, h.controller.changeCount())
+            assertTrue(h.controller.downloads.isEmpty())
+            assertTrue(h.controller.syncRules.isEmpty())
+            assertEquals(before + 1, h.controller.changeCount())
+        }
         h.idle()
     }
 
@@ -437,6 +441,21 @@ class DownloadsControllerTest {
     }
 
     @Test
+    fun aCancelWhoseFilesCannotBeDeletedLeavesNoDeletionProgress() = runTest {
+        val h = ControllerHarness.withUndeletableMovie(movie("m"), DOWNLOADING).also { harness = it }
+        val progress = EventLog(h.dms.scope, h.manager.deletionProgressStream)
+
+        val failure = withContext(h.dms.main) { runCatching { h.controller.cancelDownload("srv:m") } }.exceptionOrNull()
+        assertTrue(failure is IllegalStateException, "the refused document fails the cancel: $failure")
+        // The controller hears the deletion's progress on the main thread, after the cancel returned.
+        withContext(h.dms.main) {}
+
+        assertTrue(progress.events.isNotEmpty(), "the deletion reported progress")
+        assertNull(h.controller.getDeletionProgress("srv:m"))
+        assertNotNull(h.dms.library.getDownloadedMedia("srv:m"), "the download stays for a retry")
+    }
+
+    @Test
     fun cancelDownloadIsANoOpWhenTheDownloadIsAbsent() = runTest {
         val c = harness().controller
         val before = c.changeCount()
@@ -641,6 +660,16 @@ class DownloadsControllerTest {
         val client = FakeMediaBackend("srv")
         h.controller.retryDownloads(listOf("srv:ok", "srv:other", "srv:missing")) { client }
         assertTrue(client.calls.isEmpty())
+    }
+
+    @Test
+    fun retryDownloadsCountsTheFailedDownloadsWhoseServerHasNoClient() = runTest {
+        val h = harness()
+        h.seed(downloads = listOf("srv:a", "srv:b", "up:c").associateWith { progress(it, DownloadedMediaStatus.FAILED) })
+
+        val unreachable = h.controller.retryDownloads(listOf("srv:a", "srv:b", "up:c")) { key -> FakeMediaBackend("up").takeIf { key.startsWith("up:") } }
+
+        assertEquals(2, unreachable)
     }
 
     // Collections

@@ -118,7 +118,7 @@ object ShieldCustomPrefs {
   }
 
   /**
-   * Returns extra libmpv init/load options for [MpvPlayerEngine] based on active
+   * Returns extra libmpv init/load options for video playback based on active
    * Shield toggles, or an empty map when disabled (leaving phones/tablets untouched).
    */
   fun buildMpvOptions(context: Context, isTv: Boolean): Map<String, String> {

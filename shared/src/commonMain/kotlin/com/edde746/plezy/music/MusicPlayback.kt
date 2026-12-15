@@ -21,6 +21,12 @@ enum class MusicPlayContextKind(val id: String) { ALBUM("album"), ARTIST("artist
 data class MusicPlayContext(val title: String, val kind: MusicPlayContextKind)
 
 /**
+ * A play the user picked whose tracks are still loading: [title] names what was picked (an artist, an album, a library,
+ * a track), [item] lends its artwork when there is one.
+ */
+data class MusicPendingPlay(val title: String, val item: MediaItem? = null)
+
+/**
  * [MusicPlayback.playInstantMix]'s answer. A failed fetch throws instead; [SUPERSEDED]: a newer play request took the
  * session while the mix loaded, and the caller stays silent.
  */
@@ -40,6 +46,8 @@ enum class InstantMixOutcome { STARTED, EMPTY, SUPERSEDED }
  * @param canGoNext a manual next exists: an entry after the current one, or the first under repeat-all (Next is enabled
  *   only then).
  * @param volume 0–100, the music volume, independent of the video player's.
+ * @param pending a play the user picked is loading its tracks ([MusicPlayback.beginPlayIntent]); null once its queue
+ *   starts, it fails or comes back empty, or a newer play or a stop takes over.
  */
 data class MusicState(
     val status: MusicPlaybackStatus = MusicPlaybackStatus.IDLE,
@@ -56,6 +64,7 @@ data class MusicState(
     val canGoPrevious: Boolean = false,
     val canGoNext: Boolean = false,
     val volume: Double = 100.0,
+    val pending: MusicPendingPlay? = null,
 ) {
     val isPlaying: Boolean get() = status == MusicPlaybackStatus.PLAYING
 }
@@ -80,8 +89,9 @@ interface MusicPlayback {
     val playheadJumps: Flow<Duration?>
 
     /**
-     * Failures mid-playback the screen shows (a snackbar); the session already recovered (skipped or stopped). Never
-     * Instant Mix failures, which [playInstantMix] throws.
+     * Failures mid-playback the screen shows (a snackbar); the session already recovered (skipped, or parked on the
+     * failed track with [MusicPlaybackStatus.ERROR], where play tries it again). Never Instant Mix failures, which
+     * [playInstantMix] throws.
      */
     val errors: Flow<Throwable>
 
@@ -90,22 +100,26 @@ interface MusicPlayback {
 
     /**
      * Claims the latest intent to replace playback before fetching its tracks; commit only while [isPlayIntentCurrent].
+     * [pending] shows as [MusicState.pending] at once, until the queue starts or [endPlayIntent].
      */
-    fun beginPlayIntent(): Int
+    fun beginPlayIntent(pending: MusicPendingPlay? = null): Int
 
     fun isPlayIntentCurrent(intent: Int): Boolean
+
+    /** [intent]'s fetch ended without starting a queue (it failed, came back empty, was cancelled): its pending goes. */
+    fun endPlayIntent(intent: Int)
 
     /** Changes whenever a queue session starts or stops: an enqueue whose fetch spans a change is dropped. */
     val queueSessionRevision: Int
 
     /**
-     * Starts a queue from [tracks] at [startTrack] (matched by global key; one not in the list is ignored). [shuffle]
-     * plays [startTrack] first and shuffles the rest after it; without one the whole list shuffles. Empty: nothing.
-     * [offline] plays downloaded copies only.
+     * Starts a queue from [tracks] at [startIndex] (one outside the list is ignored). [shuffle] plays the start track
+     * first and shuffles the rest after it; without one the whole list shuffles. Empty: nothing. [offline] plays
+     * downloaded copies only.
      */
     suspend fun playFromList(
         tracks: List<MediaItem>,
-        startTrack: MediaItem? = null,
+        startIndex: Int? = null,
         playContext: MusicPlayContext,
         shuffle: Boolean = false,
         initialPosition: Duration? = null,

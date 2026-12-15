@@ -8,10 +8,12 @@ import com.edde746.plezy.livetv.FavoriteChannelPersistenceMode
 import com.edde746.plezy.livetv.LiveTvChannel
 import com.edde746.plezy.livetv.LiveTvDvr
 import com.edde746.plezy.livetv.scopeKey
+import com.edde746.plezy.livetv.stableKey
 import com.edde746.plezy.model.ServerId
 import com.edde746.plezy.servers.LiveTvServerEntry
 import com.edde746.plezy.strings.T
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -37,15 +39,86 @@ class LiveTvStoreTest {
         vararg liveTvs: ScreenLiveTv = arrayOf(ScreenLiveTv()),
         entries: List<LiveTvServerEntry> = liveTvs.map(::entryFor),
         favoritesOnly: Boolean = true,
+        order: FavoriteOrderOnDevice = FavoriteOrderOnDevice(),
     ): Screen {
         val servers = FakeLiveTvServers(entries, liveTvs.map { it.client })
         val tabs = FakeTabs(backgroundScope)
-        val store = LiveTvStore(servers, tabs.guide, tabs.whatsOn, tabs.recordings, favoritesOnly, backgroundScope, use24HourClock = true)
+        val store = LiveTvStore(
+            servers, tabs.guide, tabs.whatsOn, tabs.recordings, favoritesOnly, { order.keys }, { order.keys = it }, backgroundScope,
+            use24HourClock = true,
+        )
         runCurrent()
         return Screen(store, tabs, servers)
     }
 
     private fun favoriteA() = FavoriteChannel(source = "server://server-a/provider-a", id = "channel-a")
+
+    /** The favourites' order a device keeps across launches. */
+    private class FavoriteOrderOnDevice(var keys: List<String> = emptyList())
+
+    private fun favoriteOn(server: String, id: String) = FavoriteChannel(source = "server://$server/provider-${server.removePrefix("server-")}", id = id)
+
+    /** A Plex server (an account's whole list) and a Jellyfin one, each with two channels. */
+    private fun twoServers() = arrayOf(
+        ScreenLiveTv(serverId = "server-a", storeKey = "plex:account", channelKeys = listOf("a1", "a2")).apply {
+            liveTv.favoritePersistenceMode = FavoriteChannelPersistenceMode.SHARED_FULL_LIST
+        },
+        ScreenLiveTv(serverId = "server-c", storeKey = "jellyfin:c", channelKeys = listOf("c1", "c2")),
+    )
+
+    /** A screen over [twoServers] whose Plex account and Jellyfin server answer these favourites. */
+    private fun TestScope.loaded(order: FavoriteOrderOnDevice, plex: List<FavoriteChannel>, jellyfin: List<FavoriteChannel>): Screen {
+        val (a, c) = twoServers()
+        val screen = screen(a, c, order = order)
+        a.favorites.complete(plex)
+        runCurrent()
+        c.favorites.complete(jellyfin)
+        runCurrent()
+        return screen
+    }
+
+    @Test
+    fun anInterleavedOrderAcrossServersSurvivesAReload() = runTest {
+        val order = FavoriteOrderOnDevice()
+        val plex = listOf(favoriteOn("server-a", "a1"), favoriteOn("server-a", "a2"))
+        val jellyfin = listOf(favoriteOn("server-c", "c1"))
+        val first = loaded(order, plex, jellyfin)
+        first.store.openReorder()
+        first.store.moveFavorite(2, 1)
+        runCurrent()
+        assertEquals(listOf("a1", "c1", "a2"), first.guideKeys)
+
+        val relaunched = loaded(order, plex, jellyfin)
+
+        assertEquals(listOf("a1", "c1", "a2"), relaunched.guideKeys)
+        relaunched.store.openReorder()
+        assertEquals(listOf("a1", "c1", "a2").map { "Unique Channel $it" }, relaunched.state.reorder!!.rows.map { it.title })
+    }
+
+    @Test
+    fun aFavoriteAddedOnAnotherDeviceFollowsTheOrderedOnes() = runTest {
+        val order = FavoriteOrderOnDevice(listOf("a2", "c1", "a1").map { favoriteKeyOf(it) })
+
+        val screen = loaded(order, listOf(favoriteOn("server-a", "a1"), favoriteOn("server-a", "a2")), listOf(favoriteOn("server-c", "c2"), favoriteOn("server-c", "c1")))
+
+        assertEquals(listOf("a2", "c1", "a1", "c2"), screen.guideKeys)
+    }
+
+    @Test
+    fun anUnfavoritedChannelLeavesTheOrder() = runTest {
+        val order = FavoriteOrderOnDevice(listOf("c1", "a2", "a1").map { favoriteKeyOf(it) })
+
+        val screen = loaded(order, listOf(favoriteOn("server-a", "a1")), listOf(favoriteOn("server-c", "c1")))
+        assertEquals(listOf("c1", "a1"), screen.guideKeys)
+
+        screen.store.openReorder()
+        screen.store.moveFavorite(1, 0)
+        runCurrent()
+        assertEquals(listOf("a1", "c1").map { favoriteKeyOf(it) }, order.keys)
+    }
+
+    private fun favoriteKeyOf(channel: String): String =
+        favoriteOn(if (channel.startsWith("a")) "server-a" else "server-c", channel).stableKey
 
     @Test
     fun loadedEmptyFavoritesShowTheEmptyStateAndShowAllRestoresTheChannels() = runTest {
@@ -238,10 +311,130 @@ class LiveTvStoreTest {
         screen.store.toggleFavorite(screen.tabs.guide.displayed.single { it.key == "channel-server-c" })
         runCurrent()
 
-        val wholeList = listOf("channel-server-b", "channel-a")
-        assertEquals(listOf(wholeList, wholeList), plexA.writes.map { w -> w.map { it.id } })
+        // Both toggles came before the first write, which carries both.
+        assertEquals(listOf(listOf("channel-server-b", "channel-a")), plexA.writes.map { w -> w.map { it.id } })
         assertEquals(emptyList(), plexB.writes)
-        assertEquals(listOf(emptyList(), listOf("channel-server-c")), jellyfin.writes.map { w -> w.map { it.id } })
+        assertEquals(listOf(listOf("channel-server-c")), jellyfin.writes.map { w -> w.map { it.id } })
+    }
+
+    @Test
+    fun onlyTheStoresAChangeTouchesAreWrittenAndAFailedOneAloneRollsBack() = runTest {
+        val plex = ScreenLiveTv(serverId = "server-a", storeKey = "plex:account").apply {
+            liveTv.favoritePersistenceMode = FavoriteChannelPersistenceMode.SHARED_FULL_LIST
+        }
+        val jellyfin = ScreenLiveTv(serverId = "server-c", storeKey = "jellyfin:c")
+        val screen = screen(plex, jellyfin, favoritesOnly = false)
+        plex.favorites.complete(emptyList())
+        runCurrent()
+        jellyfin.favorites.complete(emptyList())
+        runCurrent()
+        val plexChannel = screen.tabs.guide.displayed.single { it.key == "channel-a" }
+        val jellyfinChannel = screen.tabs.guide.displayed.single { it.key == "channel-server-c" }
+
+        screen.store.toggleFavorite(jellyfinChannel)
+        runCurrent()
+        assertEquals(emptyList(), plex.writes, "the Plex list did not change")
+        assertEquals(listOf(listOf("channel-server-c")), jellyfin.writes.map { w -> w.map { it.id } })
+
+        plex.writeFailures += IllegalStateException("plex.tv write failed")
+        screen.store.toggleFavorite(plexChannel)
+        screen.store.toggleFavorite(jellyfinChannel)
+        runCurrent()
+        assertEquals(listOf(listOf("channel-a")), plex.writes.map { w -> w.map { it.id } })
+        assertEquals(listOf(listOf("channel-server-c"), emptyList()), jellyfin.writes.map { w -> w.map { it.id } })
+        assertEquals(emptySet(), screen.state.favoriteChannelKeys, "the Plex star goes back, the Jellyfin removal stays")
+        assertEquals(LiveTvMessage(T.liveTv.favoritesUpdateFailed, isError = true), screen.state.message)
+
+        // Only the store that failed is written again.
+        screen.store.messageShown()
+        screen.store.toggleFavorite(plexChannel)
+        runCurrent()
+        assertEquals(listOf(listOf("channel-a"), listOf("channel-a")), plex.writes.map { w -> w.map { it.id } })
+        assertEquals(2, jellyfin.writes.size)
+        assertEquals(setOf(plexChannel.scopeKey), screen.state.favoriteChannelKeys)
+    }
+
+    @Test
+    fun aStarChangesAtOnceAndTheWritesRunOneAtATime() = runTest {
+        val liveTv = ScreenLiveTv(channelKeys = listOf("channel-a", "channel-b"))
+        val screen = screen(liveTv, favoritesOnly = false)
+        liveTv.favorites.complete(emptyList())
+        runCurrent()
+        val writes = mutableListOf<CompletableDeferred<Unit>>()
+        val written = mutableListOf<List<String>>()
+        liveTv.liveTv.saveFavorites = { list ->
+            written += list.map { it.id }
+            CompletableDeferred<Unit>().also { writes += it }.await()
+        }
+        val (a, b) = screen.tabs.guide.displayed
+
+        screen.store.toggleFavorite(a)
+        assertEquals(setOf(a.scopeKey), screen.state.favoriteChannelKeys)
+        runCurrent()
+        screen.store.toggleFavorite(b)
+        assertEquals(setOf(a.scopeKey, b.scopeKey), screen.state.favoriteChannelKeys, "the second star while the first write runs")
+        assertEquals(setOf(a.scopeKey, b.scopeKey), screen.tabs.guide.favoriteKeys)
+        runCurrent()
+        assertEquals(listOf(listOf("channel-a")), written, "one write at a time")
+
+        writes[0].complete(Unit)
+        runCurrent()
+        assertEquals(listOf(listOf("channel-a"), listOf("channel-a", "channel-b")), written)
+
+        writes[1].completeExceptionally(IllegalStateException("favorite write failed"))
+        runCurrent()
+        assertEquals(setOf(a.scopeKey), screen.state.favoriteChannelKeys, "back to what the server has")
+        assertEquals(LiveTvMessage(T.liveTv.favoritesUpdateFailed, isError = true), screen.state.message)
+    }
+
+    @Test
+    fun reloadGuideProcessRulesAndRefreshAreBusyUntilTheyAnswer() = runTest {
+        val liveTv = ScreenLiveTv(hasDvr = true)
+        liveTv.liveTv.supportsRuleProcessing = true
+        val reload = CompletableDeferred<Unit>()
+        var reloads = 0
+        liveTv.liveTv.reload = {
+            reloads++
+            reload.await()
+        }
+        val process = CompletableDeferred<Unit>()
+        var processes = 0
+        liveTv.liveTv.process = {
+            processes++
+            process.await()
+        }
+        val screen = screen(liveTv)
+        fun busy(action: LiveTvAction) = screen.state.actions.single { it.action == action }.busy
+
+        screen.store.perform(LiveTvAction.REFRESH)
+        assertTrue(busy(LiveTvAction.REFRESH))
+        screen.store.perform(LiveTvAction.REFRESH)
+        runCurrent()
+        assertEquals(1, reloads)
+        reload.complete(Unit)
+        runCurrent()
+        assertFalse(busy(LiveTvAction.REFRESH))
+        assertEquals(LiveTvMessage(T.liveTv.guideReloadRequested), screen.state.message)
+
+        screen.store.selectTab(LiveTvTab.RECORDINGS)
+        val recordingsLoad = Job()
+        screen.tabs.recordings.load = recordingsLoad
+        screen.store.perform(LiveTvAction.PROCESS_RULES)
+        assertTrue(busy(LiveTvAction.PROCESS_RULES))
+        screen.store.perform(LiveTvAction.PROCESS_RULES)
+        screen.store.perform(LiveTvAction.REFRESH)
+        assertTrue(busy(LiveTvAction.REFRESH))
+        runCurrent()
+        assertEquals(1, processes)
+        process.complete(Unit)
+        runCurrent()
+        assertEquals(LiveTvMessage(T.liveTv.rulesProcessRequested), screen.state.message)
+        assertTrue(busy(LiveTvAction.PROCESS_RULES), "busy until the recordings have loaded again")
+
+        recordingsLoad.complete()
+        runCurrent()
+        assertFalse(busy(LiveTvAction.PROCESS_RULES))
+        assertFalse(busy(LiveTvAction.REFRESH))
     }
 
     @Test

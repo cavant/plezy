@@ -23,7 +23,7 @@ Each app takes the groups `apps.json` gives it:
 | `desktop` | Windows, Linux | Skiko's native library with the libraries Skia builds in, and the desktop app's JVM libraries |
 | `windows` | Windows | Skia's Direct3D libraries, the bundled OpenJDK |
 | `linux` | Linux | Skia's FreeType, piex and DNG SDK, JetBrains Runtime, dbus-java, the Ubuntu libraries libmpv links (in every Linux package) and the Flatpak's Noto Sans |
-| `apple` | iPhone and iPad, Mac, Apple TV | SKIE, SQLiter, Stately, Sentry's Cocoa SDK |
+| `apple` | iPhone and iPad, Mac, Apple TV | SKIE, SQLiter, Stately, Sentry's Cocoa SDK, Mozilla's root certificates (curl's `cacert.pem`, the player's trusted roots) |
 | `macos` | Mac | Sparkle |
 | `subtitle-font` | Android, the Apple apps | Go Noto Current, libass's last-resort subtitle font |
 
@@ -83,7 +83,7 @@ Android) the licences of the Noto fonts it is built from: Noto Sans' `OFL.txt` a
 kotlinx-atomicfu's licence file is a header naming Apache-2.0, so the Apache text the header points to sits beside it
 (`LICENSE-2.0.txt`, apache.org's, from the pinned apache/www-site commit).
 
-The player's video shaders ship as GLSL files (`android/mpv/src/main/assets/shaders/`, which Android's assets, the
+The player's video shaders ship as GLSL files (`android/app/src/main/assets/shaders/`, which Android's assets, the
 desktop app's resources and the Apple apps' bundles take), each with its licence as a comment at its top. NVIDIA Image
 Scaling's mpv port is a gist without a licence file: its folder holds NVIDIA's MIT notice from the top of
 `NVScaler.glsl` at the pinned gist revision. The shipped `NVScaler.glsl` is that revision with one change, which its

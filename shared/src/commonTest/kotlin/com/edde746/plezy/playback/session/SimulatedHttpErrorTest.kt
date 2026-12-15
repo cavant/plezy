@@ -1,7 +1,7 @@
 package com.edde746.plezy.playback.session
 
-import com.edde746.plezy.playback.EngineError
-import com.edde746.plezy.playback.EngineErrorKind
+import dev.edde746.mpv.engine.EngineError
+import dev.edde746.mpv.engine.EngineErrorKind
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -14,7 +14,8 @@ class SimulatedHttpErrorTest {
 
     @Test
     fun eachSimulatedStatusNamesTheCauseARealOneWould() {
-        assertEquals(FailureCause.SERVER_HTTP_500, SimulatedHttpError.cause(500))
+        assertEquals(FailureCause.SERVER_HTTP_LIMIT, SimulatedHttpError.cause(500))
+        assertEquals(FailureCause.SERVER_HTTP_LIMIT, SimulatedHttpError.cause(509))
         assertEquals(FailureCause.SERVER_HTTP_404, SimulatedHttpError.cause(404))
         assertEquals(FailureCause.SERVER_HTTP_503, SimulatedHttpError.cause(503))
         assertNull(SimulatedHttpError.cause(401))

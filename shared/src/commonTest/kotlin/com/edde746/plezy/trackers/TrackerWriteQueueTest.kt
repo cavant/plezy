@@ -3,20 +3,23 @@ package com.edde746.plezy.trackers
 import com.edde746.plezy.data.tracker.QueuedTrackerWrite
 import com.edde746.plezy.data.tracker.TrackerWriteQueue
 import com.edde746.plezy.data.tracker.TrackerWriteRequest
-import com.edde746.plezy.model.ExternalIds
+import dev.edde746.trackers.ExternalIds
 import com.edde746.plezy.model.MediaItem
+import com.edde746.plezy.model.WatchedRule
 import com.edde746.plezy.profiles.profileUserScope
 import com.edde746.plezy.settings.AppSettings
 import com.edde746.plezy.settings.ProfileSettings
-import com.edde746.plezy.trackers.TrackerService.MYANIMELIST
-import com.edde746.plezy.trackers.TrackerService.SIMKL
-import com.edde746.plezy.trackers.TrackerService.TRAKT
-import kotlinx.coroutines.test.TestScope
-import kotlinx.coroutines.test.runTest
-import kotlinx.io.IOException
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonPrimitive
+import dev.edde746.trackers.TrackerService.Companion.MYANIMELIST
+import dev.edde746.trackers.TrackerService.Companion.SIMKL
+import dev.edde746.trackers.TrackerService.Companion.TRAKT
+import dev.edde746.trackers.AnimeIds
+import dev.edde746.trackers.Tracker
+import dev.edde746.trackers.TrackerContext
+import dev.edde746.trackers.TrackerException
+import dev.edde746.trackers.TrackerMediaKind
+import dev.edde746.trackers.TrackerService
+import dev.edde746.trackers.TrackerSession
+import dev.edde746.trackers.isTransientTrackerFailure
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -25,6 +28,12 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runTest
+import kotlinx.io.IOException
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * Failed watched writes: kept per remote row as the newest intent, replayed in batches through the account they were
@@ -48,14 +57,14 @@ class TrackerWriteQueueTest {
 
     private fun episodeWrite(service: TrackerService, episode: Int, watched: Boolean = true, library: String? = null) = TrackerWriteRequest(
         "${service.id}|s1e$episode|imdb=$show",
-        TrackerContext(TrackerMediaKind.EPISODE, ExternalIds(show), season = 1, episode = episode, libraryGlobalKey = library),
+        TrackedItem(context(TrackerMediaKind.EPISODE, ExternalIds(show), season = 1, episode = episode), library),
         watched,
         null,
     )
 
     private fun claim(progress: Int, entry: Int = 21) = TrackerWriteRequest(
         "mal|series|$entry",
-        TrackerContext(TrackerMediaKind.EPISODE, anime = AnimeIds(mal = entry), season = 1, episode = progress, animeProgress = progress),
+        TrackedItem(context(TrackerMediaKind.EPISODE, anime = AnimeIds(mal = entry), season = 1, episode = progress, animeProgress = progress), null),
         true,
         progress.toLong(),
     )
@@ -122,7 +131,7 @@ class TrackerWriteQueueTest {
     fun `a row the service does not know is gone after one replay while the rest are sent`() = runTest {
         val f = fixture(TRAKT)
         f.queue(TRAKT, episodeWrite(TRAKT, 1), episodeWrite(TRAKT, 2))
-        (f.tracker(TRAKT) as FakeRealtimeTracker).notFound += episodeWrite(TRAKT, 2).context
+        (f.tracker(TRAKT) as FakeRealtimeTracker).notFound += episodeWrite(TRAKT, 2).item.context
         f.replay()
         assertEquals(emptyList(), f.queued())
         f.replay()
@@ -164,7 +173,7 @@ class TrackerWriteQueueTest {
     fun historyRowsBatchByServiceAndDirectionUpToTheCapAndOtherRowsGoAlone() {
         var id = 0L
         fun row(service: TrackerService, key: String, watched: Boolean = true) =
-            QueuedTrackerWrite(++id, service, key, TrackerContext(TrackerMediaKind.MOVIE), watched, null, 0, 0)
+            QueuedTrackerWrite(++id, service, key, TrackedItem(context(TrackerMediaKind.MOVIE), null), watched, null, 0, 0)
         val half = TrackerCoordinator.HISTORY_BATCH / 2
         val rows = (1..half).map { row(SIMKL, "simkl-$it") } +
             row(SIMKL, "simkl-removed", watched = false) +
@@ -279,17 +288,6 @@ class TrackerWriteQueueTest {
         assertEquals(emptyList(), f.data.trackerWriteQueue.pending("p2"))
     }
 
-    @Test
-    fun aPurgeDropsOneServicesRowsSoNothingReplaysAndLeavesTheOthers() = runTest {
-        val f = fixture(TRAKT, SIMKL)
-        f.queue(TRAKT, episodeWrite(TRAKT, 1))
-        f.queue(SIMKL, episodeWrite(SIMKL, 1))
-        f.hub.purgeWriteQueue(f.profileId, TRAKT)
-        assertEquals(listOf("simkl simkl|s1e1|imdb=$show watched=true attempts=0"), f.queued())
-        f.replay()
-        assertEquals(emptyList(), f.calls(TRAKT))
-    }
-
     // Direct writes and the queue
 
     @Test
@@ -335,7 +333,7 @@ class TrackerWriteQueueTest {
     @Test
     fun aWriteThatWentThroughDropsTheQueuedRowsItCovers() = runTest {
         val f = fixture(TRAKT)
-        f.queue(TRAKT, TrackerWriteRequest("trakt|movie|imdb=tt1", TrackerContext(TrackerMediaKind.MOVIE, ExternalIds("tt1")), true, null))
+        f.queue(TRAKT, TrackerWriteRequest("trakt|movie|imdb=tt1", TrackedItem(context(TrackerMediaKind.MOVIE, ExternalIds("tt1")), null), true, null))
         f.mark(movieItem("tt1"))
         f.replay()
         assertEquals(listOf("watched tt1"), f.calls(TRAKT), "the replay isn't sent twice")
@@ -374,7 +372,7 @@ class TrackerWriteQueueTest {
     @Test
     fun aReplayInFlightCannotLandAfterANewerDirectWrite() = runTest {
         val f = fixture(TRAKT)
-        f.queue(TRAKT, TrackerWriteRequest("trakt|movie|imdb=tt1", TrackerContext(TrackerMediaKind.MOVIE, ExternalIds("tt1")), true, null))
+        f.queue(TRAKT, TrackerWriteRequest("trakt|movie|imdb=tt1", TrackedItem(context(TrackerMediaKind.MOVIE, ExternalIds("tt1")), null), true, null))
         f.tracker(TRAKT).latency = 5.seconds
         f.coordinator.replayQueuedWrites()
         f.advance(1.seconds)
@@ -400,7 +398,7 @@ class TrackerWriteQueueTest {
     @Test
     fun aReconcileFailureCompletingAfterADisconnectIsNotQueued() = runTest {
         val f = fixture(TRAKT)
-        f.backend.watchedThreshold = 0.5
+        f.backend.rule = WatchedRule.Plex(thresholdPercent = 50)
         f.observer.start(episodeItem(show, 1, 1), f.backend, at(0, 100))
         f.settle()
         for (position in 5..60 step 5) f.observer.onPosition(at(position, 100))
@@ -419,7 +417,7 @@ class TrackerWriteQueueTest {
     @Test
     fun aFailedReconciliationIsQueuedAsAWatchedWrite() = runTest {
         val f = fixture(TRAKT)
-        f.backend.watchedThreshold = 0.5
+        f.backend.rule = WatchedRule.Plex(thresholdPercent = 50)
         f.observer.start(episodeItem(show, 1, 1), f.backend, at(0, 100))
         for (position in 5..60 step 5) f.observer.onPosition(at(position, 100))
         f.drain()
@@ -466,16 +464,16 @@ class TrackerWriteQueueTest {
         assertEquals(listOf("mal|series|21", "trakt|s2e3|imdb=tt1"), rows.map { it.coalesceKey })
         val (mal, trakt) = rows
         assertEquals(
-            TrackerContext(TrackerMediaKind.EPISODE, ExternalIds(tvdb = 9), AnimeIds(mal = 21), season = 1, episode = 4, animeProgress = 4, ratingKey = "r3"),
-            mal.context,
+            TrackedItem(context(TrackerMediaKind.EPISODE, ExternalIds(tvdb = 9), AnimeIds(mal = 21), season = 1, episode = 4, animeProgress = 4, ratingKey = "r3"), null),
+            mal.item,
         )
         assertEquals(4L, mal.progressClaim)
         assertEquals(1, mal.attempts)
         assertEquals(TRAKT, trakt.service)
         assertTrue(trakt.watched)
         assertEquals(
-            TrackerContext(TrackerMediaKind.EPISODE, ExternalIds(imdb = "tt1", tvdb = 5), season = 2, episode = 3, ratingKey = "r1", libraryGlobalKey = "s1:lib"),
-            trakt.context,
+            TrackedItem(context(TrackerMediaKind.EPISODE, ExternalIds(imdb = "tt1", tvdb = 5), season = 2, episode = 3, ratingKey = "r1"), "s1:lib"),
+            trakt.item,
         )
         assertEquals(Instant.parse("2026-05-01T10:00:00Z").toEpochMilliseconds(), trakt.watchedAt)
         assertEquals(2, trakt.attempts)
@@ -515,5 +513,63 @@ class TrackerWriteQueueTest {
     private fun TrackerFixture.relaunch(profile: String) {
         newHub().onActiveProfileChanged(profile)
         drain()
+    }
+}
+
+class TrackerWriteQueueStoredShapesTest {
+    /**
+     * `context_json` rows exactly as Plezy wrote them before it used the library: the item's `ratingKey` and
+     * `libraryGlobalKey` beside the context, `anidb` in `ids`, a series counter's progress only in `episode`, and a
+     * `contentType` an earlier library version kept. Every one decodes, so no queued write is lost, and replays.
+     */
+    @Test
+    fun rowsPlezyQueuedBeforeTheLibraryDecodeAndReplay() = runTest {
+        val f = TrackerFixture(this, services = listOf(TRAKT, MYANIMELIST))
+        try {
+            f.settle()
+            f.connect(TRAKT)
+            f.connect(MYANIMELIST)
+            val scope = profileUserScope(f.profileId)
+            f.data.db.write {
+                q.trackerQueries.insertQueued(
+                    scope, "trakt", "trakt|s2e5|imdb=tt0903747", true,
+                    """{"kind":"EPISODE","ids":{"imdb":"tt0903747","tvdb":81189,"anidb":42},"season":2,"episode":5,""" +
+                        """"ratingKey":"4021","libraryGlobalKey":"srv1:2","contentType":"SERIES"}""",
+                    null, 1_700_000_000_000, 1,
+                )
+                q.trackerQueries.insertQueued(
+                    scope, "mal", "mal|series|21", true,
+                    """{"kind":"EPISODE","ids":{},"anime":{"mal":21,"anilist":21},"season":1,"episode":7,"ratingKey":"5120"}""",
+                    7, 1_700_000_000_000, 0,
+                )
+                q.trackerQueries.insertQueued(
+                    scope, "trakt", "trakt|movie|imdb=tt0111161", false,
+                    """{"kind":"MOVIE","ids":{"imdb":"tt0111161"},"ratingKey":"77"}""",
+                    null, 1_700_000_000_000, 0,
+                )
+            }
+            val rows = f.data.trackerWriteQueue.pending(f.profileId)
+            assertEquals(3, rows.size, "no row is dropped as unreadable")
+            val (episode, series, movie) = rows
+            assertEquals(
+                TrackedItem(
+                    context(TrackerMediaKind.EPISODE, ExternalIds(imdb = "tt0903747", tvdb = 81189), season = 2, episode = 5, ratingKey = "4021"),
+                    "srv1:2",
+                ),
+                episode.item,
+            )
+            assertEquals("4021", episode.item.context.videoId)
+            assertEquals(1, episode.attempts)
+            assertEquals(7, series.item.context.animeEpisode, "a series counter's progress fell back to the episode")
+            assertEquals(21, series.item.context.anime?.mal)
+            assertEquals(TrackedItem(context(TrackerMediaKind.MOVIE, ExternalIds("tt0111161"), ratingKey = "77"), null), movie.item)
+
+            f.hub.onActiveProfileChanged(f.profileId)
+            f.drain()
+            assertEquals(listOf("watched tt0903747:2:5 at=1700000000000", "unwatched tt0111161"), f.calls(TRAKT))
+            assertEquals(emptyList(), f.data.trackerWriteQueue.pending(f.profileId).filter { it.service == TRAKT })
+        } finally {
+            f.close()
+        }
     }
 }

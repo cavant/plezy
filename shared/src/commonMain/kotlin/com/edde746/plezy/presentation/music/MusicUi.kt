@@ -12,9 +12,9 @@ import com.edde746.plezy.music.MusicPlayContext
 import com.edde746.plezy.music.MusicPlayContextKind
 import com.edde746.plezy.music.MusicRepeatMode
 import com.edde746.plezy.music.MusicState
-import com.edde746.plezy.music.engine.AudioPlayerInitializationException
 import com.edde746.plezy.presentation.player.sleepTimerMinutes
 import com.edde746.plezy.strings.T
+import dev.edde746.mpv.engine.AudioPlayerInitializationException
 import kotlin.math.min
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
@@ -52,7 +52,7 @@ internal fun MediaItem.toTrackUi(backend: MediaBackend?): MusicTrackUi = MusicTr
  */
 fun playingFromTitle(track: MediaItem, context: MusicPlayContext?): String? {
     val followsAlbum = context == null || context.kind == MusicPlayContextKind.ALBUM || context.kind == MusicPlayContextKind.TRACKS
-    val title = (if (followsAlbum) track.albumTitle else context?.title)?.trim()
+    val title = (if (followsAlbum) track.albumTitle else context.title)?.trim()
     if (title.isNullOrEmpty()) return null
     val year = track.albumYear
     return if (followsAlbum && year != null) bulleted(listOf(title, year.toString())) else title
@@ -107,7 +107,7 @@ fun sleepTimerOptions(state: MusicState, defaultMinutes: Int): List<SleepTimerOp
         add(SleepTimerOptionUi(SleepTimerChoice.Off, T.common.off, !state.sleepTimerActive))
         add(SleepTimerOptionUi(SleepTimerChoice.EndOfTrack, T.music.sleepTimerEndOfTrack, state.sleepTimerEndOfTrack))
         for (minutes in sleepTimerMinutes(defaultMinutes)) {
-            add(SleepTimerOptionUi(SleepTimerChoice.Minutes(minutes), T.music.sleepTimerMinutes(minutes.toString()), timed && state.sleepTimerDuration == minutes.minutes))
+            add(SleepTimerOptionUi(SleepTimerChoice.Minutes(minutes), T.music.sleepTimerMinutes(minutes), timed && state.sleepTimerDuration == minutes.minutes))
         }
     }
 }

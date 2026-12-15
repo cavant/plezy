@@ -52,7 +52,7 @@ import com.edde746.plezy.ui.adaptive.AdaptiveLayout
 import com.edde746.plezy.ui.catalog.CatalogDetailContent
 import com.edde746.plezy.ui.catalog.CatalogDetailIntents
 import com.edde746.plezy.ui.components.OverlayHostBox
-import com.edde746.plezy.ui.focus.arrowKeyFocus
+import dev.edde746.focus.arrowKeyFocus
 import com.edde746.plezy.ui.probe.FocusedProbe
 import com.edde746.plezy.ui.probe.LocalLayoutProbe
 import com.edde746.plezy.ui.theme.LocalAppearance
@@ -84,7 +84,7 @@ class SeerrPersonScreenTest {
         waitForIdle()
         assertEquals(Route.SeerrPerson(31, HANKS), screen)
         onNodeWithText("Acting").assertExists()
-        onNodeWithText(T.discover.titleCount(2)).assertExists()
+        onNodeWithText(T.discover.titleCount(2, "2")).assertExists()
         // The facts start where the biography does: one leading edge down the header.
         assertEquals(
             onNodeWithText("An actor.", useUnmergedTree = true).getBoundsInRoot().left,

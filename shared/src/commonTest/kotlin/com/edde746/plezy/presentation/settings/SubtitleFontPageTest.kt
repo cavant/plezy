@@ -1,13 +1,13 @@
 package com.edde746.plezy.presentation.settings
 
-import com.edde746.plezy.playback.ImportedSubtitleFonts
-import com.edde746.plezy.playback.SubtitleFonts
 import com.edde746.plezy.playback.TestFonts
 import com.edde746.plezy.playback.testFontsDirectory
 import com.edde746.plezy.settings.AppSettings
 import com.edde746.plezy.strings.T
+import dev.edde746.mpv.engine.ImportedSubtitleFonts
+import dev.edde746.mpv.engine.SubtitleFonts
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -24,12 +24,13 @@ private class FakeSubtitleFonts(var system: List<String>, override val imported:
 }
 
 class SubtitleFontPageTest {
+    /** The imported fonts read and write their files on the test's scheduler, so `runCurrent` settles the page. */
     private fun TestScope.fonts(system: List<String> = listOf("Arial", "Georgia"), importing: Boolean = true) =
-        FakeSubtitleFonts(system, if (importing) ImportedSubtitleFonts(testFontsDirectory(), UnconfinedTestDispatcher(testScheduler)) else null)
+        FakeSubtitleFonts(system, if (importing) ImportedSubtitleFonts(testFontsDirectory(), StandardTestDispatcher(testScheduler)) else null)
 
-    private fun TestScope.fontPage(fonts: FakeSubtitleFonts): Pair<SettingsFixture, SettingsFixture.Page> {
+    private suspend fun TestScope.fontPage(fonts: FakeSubtitleFonts): Pair<SettingsFixture, SettingsFixture.Page> {
         val fixture = settingsFixture(SettingsPlatform(subtitleFonts = fonts))
-        return fixture to fixture.page(SettingsPageId.SUBTITLE_FONT)
+        return fixture to fixture.page(SettingsPageId.SUBTITLE_FONT).also { runCurrent() }
     }
 
     private fun SettingsFixture.Page.selected() = state.groups.flatMap { it.rows }.filterIsInstance<SettingOptionRow>().filter { it.selected }.map { it.id }
@@ -102,6 +103,28 @@ class SubtitleFontPageTest {
         runCurrent()
         assertFalse(page.has(Font.IMPORTED + "Inter"))
         assertNull(fixture.data.deviceSettings.value(AppSettings.subtitleFont))
+    }
+
+    @Test
+    fun aSecondConfirmOrAPressOnTheDeletedFontDoesNothing() = runTest {
+        val (fixture, page) = fontPage(fonts())
+        page.store.imported(TestFonts.font("Inter"))
+        runCurrent()
+        page.store.remove(Font.IMPORTED + "Inter")
+        val ask = page.events.last() as SettingsEvent.Confirm
+        page.store.confirm(ask.id)
+        runCurrent()
+        val events = page.events.size
+
+        page.store.confirm(ask.id)
+        page.store.activate(Font.IMPORTED + "Inter")
+        page.store.remove(Font.IMPORTED + "Inter")
+        runCurrent()
+
+        assertEquals(events, page.events.size)
+        assertFalse(page.has(Font.IMPORTED + "Inter"))
+        assertNull(fixture.data.deviceSettings.value(AppSettings.subtitleFont))
+        fixture.checkFailures()
     }
 
     @Test

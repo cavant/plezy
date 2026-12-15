@@ -4,19 +4,23 @@ import com.edde746.plezy.backend.FakeMediaBackend
 import com.edde746.plezy.model.BackendKind
 import com.edde746.plezy.model.MediaItem
 import com.edde746.plezy.model.MediaKind
+import com.edde746.plezy.model.WatchedRule
 import com.edde746.plezy.settings.AppSettings
-import com.edde746.plezy.trackers.TrackerService.MDBLIST
-import com.edde746.plezy.trackers.TrackerService.MYANIMELIST
-import com.edde746.plezy.trackers.TrackerService.SIMKL
-import com.edde746.plezy.trackers.TrackerService.TRAKT
-import kotlinx.coroutines.test.TestScope
-import kotlinx.coroutines.test.runTest
+import dev.edde746.trackers.TrackerService.Companion.MDBLIST
+import dev.edde746.trackers.TrackerService.Companion.MYANIMELIST
+import dev.edde746.trackers.TrackerService.Companion.SIMKL
+import dev.edde746.trackers.TrackerService.Companion.TRAKT
+import dev.edde746.trackers.TrackerException
+import dev.edde746.trackers.TrackerService
+import dev.edde746.trackers.TrackerSession
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runTest
 
 /**
  * Playback as the trackers follow it: live reports to Trakt, Simkl and MDBList within each service's policy, the
@@ -176,7 +180,7 @@ class TrackerPlaybackTest {
     fun theThresholdIsTheServersNotTheTrackersDefault() = runTest {
         val f = fixture(MYANIMELIST)
         f.resolver.animeTt[show] = 101
-        f.backend.watchedThreshold = 0.95
+        f.backend.rule = WatchedRule.Plex(thresholdPercent = 95)
         f.startAtZero()
         f.moveTo(90)
         f.drain()
@@ -346,7 +350,7 @@ class TrackerPlaybackTest {
         f.stop(10)
         assertEquals(listOf(f.backend), f.resolverBackends.toList())
         // A reconnect replaces the client under the same server id: its playback still reports, through a new resolver.
-        val reconnected = FakeMediaBackend("s1").apply { watchedThreshold = 0.7 }
+        val reconnected = FakeMediaBackend("s1").apply { rule = WatchedRule.Plex(thresholdPercent = 70) }
         f.observer.start(episodeItem("tt2", 2, 1), reconnected, pct(0))
         f.settle()
         assertEquals(2, f.resolverBackends.size)
@@ -403,7 +407,7 @@ class TrackerPlaybackTest {
     @Test
     fun aRebindDuringTheTerminalReportCancelsTheWatchedFallback() = runTest {
         val f = fixture(SIMKL)
-        f.backend.watchedThreshold = 0.75
+        f.backend.rule = WatchedRule.Plex(thresholdPercent = 75)
         f.startAtZero()
         f.moveTo(76)
         // The start's spacing is over: the stop goes on the wire at once, and is still there when the account changes.

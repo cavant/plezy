@@ -4,9 +4,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
 
-/** Container aspect ratio below which a hero prefers square background art over a cropped 16:9 backdrop. */
-private const val SQUARE_HERO_ASPECT_RATIO = 1.39
-
 /** Which artwork an episode card shows. */
 enum class EpisodePosterMode { SERIES_POSTER, SEASON_POSTER, EPISODE_THUMBNAIL }
 
@@ -89,7 +86,7 @@ data class MediaItem(
     val playlistItemId: String? = null,
     /** Plex only: the entry's id in a server play queue. */
     val playQueueItemId: Int? = null,
-    /** Plex only: the extra's or video's classification (`trailer`, `clip`). */
+    /** The extra's or video's classification (`trailer`, `clip`); Plex's, and `clip` for a Jellyfin or Emby home video. */
     val subtype: String? = null,
     val serverId: String? = null,
     val serverName: String? = null,
@@ -251,8 +248,8 @@ data class MediaItem(
     /** A track's performing artist: its own when it differs from the album artist's. */
     val trackArtistTitle: String? get() = if (kind == MediaKind.TRACK) originalTitle ?: albumArtistTitle else null
 
-    /** Plex's unmatched home videos: movies by kind (their actions stay) that render as clips. */
-    private val isPlexHomeVideo: Boolean get() = backend == BackendKind.PLEX && kind == MediaKind.MOVIE && subtype == "clip"
+    /** Home videos: movies by kind (their actions stay) that render as clips. */
+    private val isHomeVideo: Boolean get() = kind == MediaKind.MOVIE && subtype == ContentTypes.CLIP
 
     /** The card's image path for [mode]. */
     fun posterThumb(mode: EpisodePosterMode = EpisodePosterMode.SERIES_POSTER, mixedHubContext: Boolean = false): String? {
@@ -267,7 +264,7 @@ data class MediaItem(
             if (mixedHubContext && mode == EpisodePosterMode.EPISODE_THUMBNAIL) return artPath ?: thumbPath
             if (grandparentThumbPath != null) return grandparentThumbPath
         }
-        if (kind == MediaKind.CLIP || isPlexHomeVideo) return thumbPath ?: artPath
+        if (kind == MediaKind.CLIP || isHomeVideo) return thumbPath ?: artPath
         if (mixedHubContext && mode == EpisodePosterMode.EPISODE_THUMBNAIL && (kind == MediaKind.MOVIE || kind == MediaKind.SHOW)) {
             return artPath ?: thumbPath
         }
@@ -285,7 +282,7 @@ data class MediaItem(
     }
 
     fun usesWideAspectRatio(mode: EpisodePosterMode, mixedHubContext: Boolean = false): Boolean {
-        if (kind == MediaKind.CLIP || isPlexHomeVideo) return true
+        if (kind == MediaKind.CLIP || isHomeVideo) return true
         if (kind == MediaKind.EPISODE && mode == EpisodePosterMode.EPISODE_THUMBNAIL) return true
         return mixedHubContext && mode == EpisodePosterMode.EPISODE_THUMBNAIL &&
             (kind == MediaKind.MOVIE || kind == MediaKind.SHOW || kind == MediaKind.SEASON)
@@ -311,26 +308,6 @@ data class MediaItem(
             if (kind == MediaKind.EPISODE) return resolvedGrandparentBackdropPaths.ifEmpty { resolvedBackdropPaths }
             return resolvedBackdropPaths.ifEmpty { resolvedGrandparentBackdropPaths }
         }
-
-    /** The backdrops a hero rotates through: a near-square container holds still on the square art when there is one. */
-    fun heroRotationPaths(containerAspectRatio: Double): List<String> {
-        if (containerAspectRatio < SQUARE_HERO_ASPECT_RATIO && !backgroundSquarePath.isNullOrEmpty()) return listOf(backgroundSquarePath)
-        return heroBackdropPaths
-    }
-
-    /** Hero art in preference order for a container of [containerAspectRatio]; blanks and duplicates dropped. */
-    fun heroArtCandidates(containerAspectRatio: Double): List<String> {
-        val own = resolvedBackdropPaths
-        val inherited = resolvedGrandparentBackdropPaths
-        val nearSquare = containerAspectRatio < SQUARE_HERO_ASPECT_RATIO
-        val preferred: List<String?> = when {
-            kind == MediaKind.EPISODE && nearSquare -> listOf(backgroundSquarePath) + inherited + own
-            kind == MediaKind.EPISODE -> inherited + own + backgroundSquarePath
-            nearSquare -> listOf(backgroundSquarePath) + own + inherited
-            else -> own + inherited + backgroundSquarePath
-        }
-        return preferred.filterNotNull().filter { it.isNotEmpty() }.distinct()
-    }
 
     val isShow: Boolean get() = kind == MediaKind.SHOW
     val isMovie: Boolean get() = kind == MediaKind.MOVIE

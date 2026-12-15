@@ -1,8 +1,8 @@
 package com.edde746.plezy.playback.session
 
 import com.edde746.plezy.log.Log
-import com.edde746.plezy.playback.EngineError
-import com.edde746.plezy.playback.EngineErrorKind
+import dev.edde746.mpv.engine.EngineError
+import dev.edde746.mpv.engine.EngineErrorKind
 
 /**
  * A development build's simulated server failure (the player's debug page, [PlayerSession.simulateHttpError]): the
@@ -16,7 +16,7 @@ object SimulatedHttpError {
 
     /** The failure a real response with [status] names; null for a status no rule singles out. */
     fun cause(status: Int): FailureCause? = when (status) {
-        500 -> FailureCause.SERVER_HTTP_500
+        500, 509 -> FailureCause.SERVER_HTTP_LIMIT
         404 -> FailureCause.SERVER_HTTP_404
         503 -> FailureCause.SERVER_HTTP_503
         else -> null

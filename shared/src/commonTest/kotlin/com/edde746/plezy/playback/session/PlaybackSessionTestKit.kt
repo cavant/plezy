@@ -19,7 +19,6 @@ import com.edde746.plezy.model.MediaSourceInfo
 import com.edde746.plezy.model.MediaVersion
 import com.edde746.plezy.model.PlaybackExtras
 import com.edde746.plezy.model.ServerId
-import com.edde746.plezy.playback.HardwareDecoder
 import com.edde746.plezy.playback.queue.EpisodeQueue
 import com.edde746.plezy.playback.report.OfflineProgressQueue
 import com.edde746.plezy.playback.report.ReportCall
@@ -36,6 +35,7 @@ import com.edde746.plezy.servers.PlaybackStateStore
 import com.edde746.plezy.servers.WatchStateNotifier
 import com.edde746.plezy.trackers.TrackedPlayback
 import com.edde746.plezy.trackers.TrackedPosition
+import dev.edde746.mpv.engine.HardwareDecoder
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockEngineConfig
@@ -283,6 +283,9 @@ internal class SessionRig(scope: TestScope, val backend: SessionBackend = Sessio
     /** Each Jellyfin account memory request ([PlaybackEnvironment.trackSelectionMemory]), and its answer. */
     val memoryRequests = mutableListOf<TrackType>()
     var remembers = true
+
+    /** Each position queued for the offline sync, as `<item id> @<offset ms>`. */
+    val queued = mutableListOf<String>()
     val env = PlaybackEnvironment(
         servers = servers,
         serverStatus = serverStatus,
@@ -291,14 +294,14 @@ internal class SessionRig(scope: TestScope, val backend: SessionBackend = Sessio
         playbackState = playbackState,
         settings = settings,
         notifier = WatchStateNotifier(),
-        offlineQueue = OfflineProgressQueue { _, _, _, _ -> },
+        offlineQueue = OfflineProgressQueue { _, itemId, viewOffsetMs, _ -> queued += "$itemId @$viewOffsetMs" },
         history = LocalPlaybackHistory(MemoryHistory()),
         trackers = trackers,
         trackerMarks = null,
         videoSessions = videoSessions,
         sleepTimer = null,
         reportScope = scope.backgroundScope,
-        sidecars = SidecarFetcher(subtitleHttp, subtitleDirectory, SystemFileSystem, StandardTestDispatcher(scope.testScheduler)),
+        sidecars = SidecarFetcher(subtitleHttp, { subtitleDirectory }, SystemFileSystem, StandardTestDispatcher(scope.testScheduler)),
         playbackAllowed = { allowed },
         downloadedEpisodes = { show -> downloadedEpisodes.filter { it.seriesGlobalKey == show } },
         profile = { profile },
@@ -309,13 +312,7 @@ internal class SessionRig(scope: TestScope, val backend: SessionBackend = Sessio
         },
         meteredNetwork = { metered },
     )
-    /** How often the session left the player; [onLeave] is what leaving does (the app's route pop closes the session). */
-    var left = 0
-    var onLeave: () -> Unit = {}
-    val session = PlaybackSession(engine, HardwareDecoder.APPLE, env, scope.backgroundScope) {
-        left++
-        onLeave()
-    }
+    val session = PlaybackSession(engine, HardwareDecoder.APPLE, env, scope.backgroundScope)
 
     /** Plays [item] and lets the session resolve and load it. */
     fun TestScope.play(item: MediaItem, request: (PlayRequest.Item) -> PlayRequest.Item = { it }) {

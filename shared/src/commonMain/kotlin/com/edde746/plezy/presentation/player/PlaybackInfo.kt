@@ -1,17 +1,17 @@
 package com.edde746.plezy.presentation.player
 
 import com.edde746.plezy.format.formatByteSize
-import com.edde746.plezy.playback.AudioDevice
-import com.edde746.plezy.playback.AudioRendering
-import com.edde746.plezy.playback.DolbyVisionRoute
-import com.edde746.plezy.playback.DynamicRange
-import com.edde746.plezy.playback.EngineState
-import com.edde746.plezy.playback.PlaybackStats
-import com.edde746.plezy.playback.Track
-import com.edde746.plezy.playback.TrackKind
-import com.edde746.plezy.playback.VideoInfo
 import com.edde746.plezy.strings.T
 import com.edde746.plezy.strings.isolate
+import dev.edde746.mpv.engine.AudioDevice
+import dev.edde746.mpv.engine.AudioRendering
+import dev.edde746.mpv.engine.DolbyVisionRoute
+import dev.edde746.mpv.engine.DynamicRange
+import dev.edde746.mpv.engine.EngineState
+import dev.edde746.mpv.engine.PlaybackStats
+import dev.edde746.mpv.engine.Track
+import dev.edde746.mpv.engine.TrackKind
+import dev.edde746.mpv.engine.VideoInfo
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
@@ -137,12 +137,12 @@ internal object PlaybackInfo {
         return buildList {
             (audio?.codec ?: track?.codec)?.let { add(InfoRow(info.codec, CodecNames.audio(it, track?.codecProfile))) }
             val channels = if (passthrough) {
-                CodecNames.channelLayout(null, stats?.sourceChannelCount ?: track?.channels)
+                CodecNames.channelLayout(null, stats.sourceChannelCount ?: track?.channels)
             } else {
                 CodecNames.channelLayout(stats?.channelLayout, audio?.channels ?: track?.channels)
             }
             channels?.let { add(InfoRow(info.channels, it)) }
-            val sampleRate = if (passthrough) stats?.sourceSampleRate else audio?.sampleRate
+            val sampleRate = if (passthrough) stats.sourceSampleRate else audio?.sampleRate
             sampleRate?.takeIf { it > 0 }?.let { add(InfoRow(info.sampleRate, info.kilohertz(PlayerText.decimal(it / 1000.0, 0, 1)))) }
             stats?.let { add(InfoRow(info.bitrate, it.audioBitrate?.let(::bitrate) ?: UNKNOWN)) }
             track?.let { add(InfoRow(info.track, TrackLabels.name(it, state.tracks, locale), freeText = true)) }
@@ -338,7 +338,7 @@ internal object PlaybackInfo {
         return listOfNotNull(track.codec?.takeIf { it.isNotBlank() }?.let(CodecNames::subtitle), where).joinToString(SEPARATOR)
     }
 
-    /** "38.6 Mb/s", one decimal from 1 Mb/s; "640 kb/s" below. */
+    /** "38.6 Mbps", one decimal from 1 Mbps; "640 kbps" below. */
     fun bitrate(bitsPerSecond: Double): String = when {
         bitsPerSecond >= 999_950 -> T.player.info.megabitsPerSecond(PlayerText.decimal(bitsPerSecond / 1_000_000, 1, 1))
         else -> T.player.info.kilobitsPerSecond((bitsPerSecond.coerceAtLeast(0.0) / 1000).roundToLong().toString())

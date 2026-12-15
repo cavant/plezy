@@ -11,6 +11,7 @@ import com.edde746.plezy.model.MediaKind
 import com.edde746.plezy.model.MediaVersion
 import com.edde746.plezy.model.ServerId
 import com.edde746.plezy.strings.T
+import kotlin.coroutines.cancellation.CancellationException
 
 /** The detail download button's symbol; each UI maps it to its icon. [DOWNLOADED]: the whole item is on the device. */
 enum class DownloadButtonIcon { SPINNER, QUEUED, PROGRESS, PAUSED, FAILED, CANCELLED, SYNC, SYNC_DISABLED, PARTIAL, DOWNLOAD, DOWNLOADED }
@@ -54,7 +55,7 @@ fun downloadButtonSpec(controller: DownloadsController, item: MediaItem): Downlo
     fun syncRuleSpec(complete: Boolean): DownloadButtonSpec {
         val rule = controller.getSyncRule(ruleKey)
         val enabled = rule?.enabled ?: true
-        val keep = T.downloads.keepNUnwatched(count = rule?.episodeCount?.toString() ?: "?")
+        val keep = rule?.let { T.downloads.keepNUnwatched(it.episodeCount) } ?: T.downloads.keepSynced
         val tooltip = when {
             complete -> keep
             currentFile != null -> T.downloads.syncingFile(file = currentFile, status = keep)
@@ -126,7 +127,8 @@ class DetailDownload(
         val globalKey = item.globalKey
         val ruleKey = controller.syncRuleKeyOf(item)
         val status = controller.getProgress(globalKey)?.status
-        if (controller.isQueueing(globalKey) || status == DownloadedMediaStatus.QUEUED || status == DownloadedMediaStatus.DOWNLOADING) return null
+        if (controller.isQueueing(globalKey)) return alreadyQueueing()
+        if (status == DownloadedMediaStatus.QUEUED || status == DownloadedMediaStatus.DOWNLOADING) return null
 
         return when (status) {
             DownloadedMediaStatus.PAUSED -> {
@@ -147,8 +149,7 @@ class DetailDownload(
                 if (retrying) {
                     retry(item, client, fallbackVersions)
                 } else {
-                    deletion.deleteWithProgress(globalKey)
-                    DownloadFeedback(T.downloads.downloadDeleted, isError = false)
+                    deletion.deleteWithProgress(globalKey) ?: DownloadFeedback(T.downloads.downloadDeleted, isError = false)
                 }
             }
             DownloadedMediaStatus.PARTIAL -> {
@@ -156,12 +157,14 @@ class DetailDownload(
                 // An album or artist queues itself again: the tracks the profile has are skipped, the rest queue.
                 if (!(item.isShow || item.isSeason)) return actions.queueDownloadWithFeedback(item, client)
                 if (!warning.confirmBeforeDownload()) return null
-                val versionConfig = actions.resolveDownloadVersion(item, client, fallbackVersions) ?: return null
-                val count = controller.queueMissingEpisodes(item, client, versionConfig)
-                DownloadFeedback(
-                    if (count > 0) T.downloads.episodesQueued(count = count.toString()) else T.downloads.allEpisodesAlreadyDownloaded,
-                    isError = false,
-                )
+                controller.whileQueueing(globalKey) {
+                    val versionConfig = actions.resolveDownloadVersion(item, client, fallbackVersions) ?: return@whileQueueing null
+                    val count = controller.queueMissingEpisodes(item, client, versionConfig)
+                    DownloadFeedback(
+                        if (count > 0) T.downloads.episodesQueued(count) else T.downloads.allEpisodesAlreadyDownloaded,
+                        isError = false,
+                    )
+                }
             }
             DownloadedMediaStatus.COMPLETED -> {
                 if (controller.hasSyncRule(ruleKey)) return syncRuleActions(item, ruleKey)
@@ -180,13 +183,21 @@ class DetailDownload(
     private suspend fun retry(item: MediaItem, client: MediaBackend, fallbackVersions: List<MediaVersion>?): DownloadFeedback? {
         // A failure is the likeliest moment for a background restriction to be the cause: check before trying again.
         if (!warning.confirmBeforeDownload()) return null
-        val versionConfig = actions.resolveDownloadVersion(item, client, fallbackVersions) ?: return null
-        controller.deleteDownload(item.globalKey)
-        return try {
-            controller.queueDownload(item, client, versionConfig)
-            DownloadFeedback(T.downloads.downloadQueued, isError = false)
-        } catch (_: CellularDownloadBlockedException) {
-            DownloadFeedback(T.settings.cellularDownloadBlocked, isError = true)
+        return controller.whileQueueing(item.globalKey) {
+            val versionConfig = actions.resolveDownloadVersion(item, client, fallbackVersions) ?: return@whileQueueing null
+            try {
+                controller.deleteDownload(item.globalKey)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return@whileQueueing deletionFailed(item.globalKey, e)
+            }
+            try {
+                controller.queueDownload(item, client, versionConfig)
+                DownloadFeedback(T.downloads.downloadQueued, isError = false)
+            } catch (_: CellularDownloadBlockedException) {
+                DownloadFeedback(T.settings.cellularDownloadBlocked, isError = true)
+            }
         }
     }
 
@@ -225,8 +236,7 @@ class DetailDownload(
         dialogs.confirm(
             DownloadDialog.Confirm(T.downloads.deleteDownload, T.downloads.deleteConfirm(title = item.displayTitle), T.common.delete, destructive = true),
         ) ?: return null
-        deletion.deleteWithProgress(item.globalKey)
-        return DownloadFeedback(T.downloads.downloadDeleted, isError = false)
+        return deletion.deleteWithProgress(item.globalKey) ?: DownloadFeedback(T.downloads.downloadDeleted, isError = false)
     }
 
     /** A synced item's actions: edit the rule, remove it, or delete the download (and the rule). */
@@ -250,8 +260,7 @@ class DetailDownload(
                     DownloadDialog.Confirm(T.downloads.deleteDownload, T.downloads.deleteConfirm(title = item.displayTitle), T.common.delete, destructive = true),
                 ) ?: return null
                 controller.deleteSyncRule(ruleKey)
-                deletion.deleteWithProgress(item.globalKey)
-                DownloadFeedback(T.downloads.downloadDeleted, isError = false)
+                deletion.deleteWithProgress(item.globalKey) ?: DownloadFeedback(T.downloads.downloadDeleted, isError = false)
             }
         }
     }

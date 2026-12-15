@@ -1,5 +1,6 @@
 package com.edde746.plezy.playback.session
 
+import com.edde746.plezy.backend.HealthStatus
 import com.edde746.plezy.backend.MediaBackend
 import com.edde746.plezy.backend.MediaServerHttpErrorType
 import com.edde746.plezy.backend.MediaServerHttpException
@@ -15,6 +16,7 @@ import com.edde746.plezy.jellyfin.params
 import com.edde746.plezy.log.Log
 import com.edde746.plezy.model.AccountPreferences
 import com.edde746.plezy.model.BackendKind
+import com.edde746.plezy.model.LocalPlayQueue
 import com.edde746.plezy.model.MediaBrowserDialect
 import com.edde746.plezy.model.MediaChapter
 import com.edde746.plezy.model.MediaDisplayCriteria
@@ -22,15 +24,12 @@ import com.edde746.plezy.model.MediaMarker
 import com.edde746.plezy.model.MediaPart
 import com.edde746.plezy.model.MediaPartTimeline
 import com.edde746.plezy.model.MediaSourceInfo
+import com.edde746.plezy.model.MediaVersionPreference
 import com.edde746.plezy.model.PlaybackExtras
 import com.edde746.plezy.model.ServerId
 import com.edde746.plezy.model.SpecialsOrdering
 import com.edde746.plezy.model.SubtitlePlaybackMode
-import com.edde746.plezy.playback.EngineError
-import com.edde746.plezy.playback.EngineErrorKind
 import com.edde746.plezy.playback.PlaybackFailure
-import com.edde746.plezy.playback.SkipKind
-import com.edde746.plezy.playback.TrackKind
 import com.edde746.plezy.playback.queue.maestroEpisodes
 import com.edde746.plezy.playback.queue.maestroServer
 import com.edde746.plezy.playback.source.FakeDownloads
@@ -43,6 +42,10 @@ import com.edde746.plezy.settings.AppSettings
 import com.edde746.plezy.settings.ScopedPlayerPrefs
 import com.edde746.plezy.settings.json.MediaVersionPreferences
 import com.edde746.plezy.strings.T
+import dev.edde746.mpv.engine.EngineError
+import dev.edde746.mpv.engine.EngineErrorKind
+import dev.edde746.mpv.engine.SkipKind
+import dev.edde746.mpv.engine.TrackKind
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.Url
 import kotlinx.coroutines.CompletableDeferred
@@ -102,13 +105,13 @@ class PlaybackSessionTest {
     }
 
     @Test
-    fun aPlexMovieResumesWithTheServersHeadersAndReportsPlayingProgressAndStopped() = runTest {
+    fun aPlexMovieResumesWithoutTheServersCredentialHeadersAndReportsPlayingProgressAndStopped() = runTest {
         with(rig()) {
             play(movie(viewOffsetMs = 120_000))
             val load = engine.loads.single()
             assertEquals("https://srv/m1/v1080", load.url)
             assertEquals(120.0, load.startSeconds)
-            assertEquals("t0ken", load.headers["X-Plex-Token"])
+            assertNull(load.headers["X-Plex-Token"], "the token rides in the stream URL; no credential header reaches mpv")
             assertEquals("Movie m1", session.info.value.title)
             assertEquals("srv:m1", session.playingKey.value)
             assertEquals(120.0.seconds, backend.initializations.single().startPosition)
@@ -397,6 +400,45 @@ class PlaybackSessionTest {
             idle()
             assertEquals(1, engine.loads.size)
             assertTrue(session.engineState.value.eof)
+        }
+    }
+
+    @Test
+    fun aTranscodeWhoseServerSessionIsGoneReopensAtThePositionInsteadOfEnding() = runTest {
+        with(rig()) {
+            play(movie(durationMs = 600_000)) { it.copy(qualityPreset = TranscodeQualityPreset.P720_2MBPS) }
+            open(600.0)
+            at(120.0)
+            session.engine.setPaused(true)
+            idle()
+            // Back from the background: every segment answers 404, the demuxer skips them all to the playlist's end.
+            engine.report { it.copy(httpErrorStatus = 404) }
+            engine.report { it.copy(positionSeconds = 600.0, eof = true) }
+            engine.fail("loading failed", httpStatus = 404, kind = EngineErrorKind.OPEN)
+            idle()
+            assertEquals(2, engine.loads.size)
+            assertEquals("https://srv/m1/transcode/P720_2MBPS", engine.loads.last().url)
+            assertEquals(120.0, engine.loads.last().startSeconds)
+            assertNull(session.info.value.failure)
+            assertFalse(session.info.value.ended)
+            assertTrue(backend.reports.none { it.state == "stopped" && it.positionMs == 600_000L }, "not played to its end")
+            open(600.0)
+            assertTrue(engine.state.paused, "it stays paused")
+            assertEquals(120.0, session.engineState.value.positionSeconds)
+        }
+    }
+
+    @Test
+    fun aDirectPlayThatAnswers404AfterItPlayedIsTheMediaUnreadable() = runTest {
+        with(rig()) {
+            play(movie(durationMs = 600_000))
+            open(600.0)
+            at(120.0)
+            engine.report { it.copy(httpErrorStatus = 404) }
+            engine.fail("loading failed", httpStatus = 404, kind = EngineErrorKind.OPEN)
+            idle()
+            assertEquals(1, engine.loads.size)
+            assertEquals(PlaybackFailureReason.NO_PLAYABLE_SOURCE, assertIs<PlaybackFailure.Server>(session.info.value.failure).reason)
         }
     }
 
@@ -713,7 +755,17 @@ class PlaybackSessionTest {
     }
 
     @Test
-    fun aCappedPresetOrAJellyfinServerGetsNoTranscodeOffer() = runTest {
+    fun anHttp509InsufficientBandwidthOnAnOriginalPlexOpenOffersATranscode() = runTest {
+        with(rig()) {
+            play(movie())
+            engine.fail("loading failed", httpStatus = 509, kind = EngineErrorKind.OPEN)
+            idle()
+            assertEquals(PlaybackFailure.ServerLimit(transcodeOffered = true), session.info.value.failure)
+        }
+    }
+
+    @Test
+    fun aCappedPresetGetsNoTranscodeOfferAndAJellyfinServerDoes() = runTest {
         with(rig()) {
             play(movie()) { it.copy(qualityPreset = TranscodeQualityPreset.P720_3MBPS) }
             engine.fail("loading failed", httpStatus = 500, kind = EngineErrorKind.OPEN)
@@ -724,7 +776,10 @@ class PlaybackSessionTest {
             play(movie(backend = BackendKind.JELLYFIN))
             engine.fail("loading failed", httpStatus = 500, kind = EngineErrorKind.OPEN)
             idle()
-            assertEquals(PlaybackFailure.ServerLimit(transcodeOffered = false), session.info.value.failure)
+            assertEquals(PlaybackFailure.ServerLimit(transcodeOffered = true), session.info.value.failure)
+            session.forceTranscode()
+            idle()
+            assertTrue(backend.initializations.last().forceTranscode)
         }
     }
 
@@ -745,6 +800,56 @@ class PlaybackSessionTest {
     }
 
     @Test
+    fun aDirectPlayThePlayerCantDecodeOffersOneTranscodeAndAFailedTranscodeNoMore() = runTest {
+        with(rig()) {
+            play(movie())
+            engine.fail("no video or audio to play", kind = EngineErrorKind.DECODE)
+            idle()
+            assertEquals(true, assertIs<PlaybackFailure.Engine>(session.info.value.failure).transcodeOffered)
+
+            session.forceTranscode()
+            idle()
+            val reopen = backend.initializations.last()
+            assertTrue(reopen.forceTranscode, "the file isn't asked for as it is again")
+            assertEquals(TranscodeQualityPreset.ORIGINAL, reopen.qualityPreset, "no cap of ours")
+            assertEquals("https://srv/m1/transcode/ORIGINAL", engine.loads.last().url)
+            assertNull(session.info.value.failure)
+
+            engine.fail("no video or audio to play", kind = EngineErrorKind.DECODE)
+            idle()
+            assertEquals(false, assertIs<PlaybackFailure.Engine>(session.info.value.failure).transcodeOffered)
+            session.forceTranscode()
+            idle()
+            assertEquals(2, engine.loads.size, "nothing more opens")
+        }
+    }
+
+    @Test
+    fun anUnreadableFormatOffersATranscodeButAFailureAfterTheFirstFrameOrOnAServerThatCantForceOneDoesNot() = runTest {
+        with(rig()) {
+            play(movie())
+            engine.fail("failed to recognize file format", kind = EngineErrorKind.FORMAT)
+            idle()
+            assertEquals(true, session.info.value.failure?.transcodeOffered)
+        }
+        with(rig()) {
+            play(movie())
+            open(600.0)
+            at(30.0)
+            engine.fail("video decoding stalled", kind = EngineErrorKind.DECODE)
+            idle()
+            assertEquals(false, session.info.value.failure?.transcodeOffered)
+        }
+        with(rig()) {
+            backend.capabilities = backend.capabilities.copy(forcedTranscode = false)
+            play(movie())
+            engine.fail("failed to recognize file format", kind = EngineErrorKind.FORMAT)
+            idle()
+            assertEquals(false, session.info.value.failure?.transcodeOffered)
+        }
+    }
+
+    @Test
     fun anOpenThatStopsProgressingFailsAfterItsDeadline() = runTest {
         with(rig()) {
             play(movie())
@@ -752,6 +857,20 @@ class PlaybackSessionTest {
             assertNull(session.info.value.failure)
             elapse(1.seconds)
             assertIs<PlaybackFailure.Engine>(session.info.value.failure)
+        }
+    }
+
+    @Test
+    fun anOpenThatKeepsReadingWithoutPacketsOutlastsItsDeadline() = runTest {
+        with(rig()) {
+            play(movie())
+            for (bytes in listOf(50_000_000L, 100_000_000L, 150_000_000L)) {
+                elapse(OpenOutcome.DEADLINE - 1.seconds)
+                engine.report { it.copy(inputBytes = bytes) }
+            }
+            assertNull(session.info.value.failure, "a seek reading up to its target to build an index")
+            elapse(OpenOutcome.DEADLINE)
+            assertIs<PlaybackFailure.Engine>(session.info.value.failure, "the read stopped")
         }
     }
 
@@ -815,7 +934,51 @@ class PlaybackSessionTest {
     }
 
     @Test
-    fun aServerBackOnlineWhileBufferingReconnectsTheStream() = runTest {
+    fun aServerBackOnlineWhileItsStreamWaitsReloadsTheStreamOnceAtThePosition() = runTest {
+        with(rig()) {
+            play(movie())
+            open(600.0)
+            at(100.0)
+            backend.health = { HealthStatus.OFFLINE }
+            serverStatus.emit(mapOf(backend.serverId to false))
+            idle()
+            engine.report { it.copy(buffering = true) }
+            idle()
+            assertTrue(session.info.value.connectionLost)
+            backend.health = { HealthStatus.ONLINE }
+            serverStatus.emit(mapOf(backend.serverId to true))
+            idle()
+            assertEquals(2, engine.loads.size)
+            assertEquals(100.0, engine.loads.last().startSeconds)
+
+            serverStatus.emit(mapOf(backend.serverId to true))
+            idle()
+            assertEquals(2, engine.loads.size, "one reload")
+            open(600.0)
+            assertNull(session.info.value.failure)
+            assertFalse(session.info.value.connectionLost)
+        }
+    }
+
+    @Test
+    fun aStreamWaitingOnAServerStillOfflineReloadsNothing() = runTest {
+        with(rig()) {
+            play(movie())
+            open(600.0)
+            at(100.0)
+            serverStatus.emit(mapOf(backend.serverId to false))
+            idle()
+            engine.report { it.copy(buffering = true) }
+            idle()
+            serverStatus.emit(mapOf(backend.serverId to false, ServerId("other") to true))
+            elapse(300.seconds)
+            assertEquals(1, engine.loads.size)
+            assertNull(session.info.value.failure)
+        }
+    }
+
+    @Test
+    fun aStreamReloadedAsItsServerIsBackShowsTheErrorTheServerAnswers() = runTest {
         with(rig()) {
             play(movie())
             open(600.0)
@@ -826,8 +989,64 @@ class PlaybackSessionTest {
             idle()
             serverStatus.emit(mapOf(backend.serverId to true))
             idle()
-            assertEquals(100.0, engine.state.positionSeconds)
-            assertEquals(2, engine.state.playbackRestarts, "a seek in place")
+            engine.fail("loading failed", httpStatus = 404, kind = EngineErrorKind.OPEN)
+            idle()
+            val failure = assertIs<PlaybackFailure.Server>(session.info.value.failure)
+            assertEquals(PlaybackFailureReason.NO_PLAYABLE_SOURCE, failure.reason)
+        }
+    }
+
+    @Test
+    fun aStreamWhoseServerWentOfflineQueuesTheReportsThatFailForTheOfflineSync() = runTest {
+        with(rig()) {
+            play(movie())
+            open(600.0)
+            at(100.0)
+            backend.refuseReports = { MediaServerHttpException(MediaServerHttpErrorType.CONNECTION_ERROR, "unreachable") }
+            val sent = backend.attempts.size
+            elapse(10.seconds)
+            assertTrue(backend.attempts.size > sent, "a report failed")
+            assertTrue(queued.isEmpty(), "a report that fails while its server is online is only retried")
+
+            serverStatus.emit(mapOf(backend.serverId to false))
+            at(150.0)
+            elapse(60.seconds)
+            assertEquals("m1 @150000", queued.last())
+        }
+    }
+
+    @Test
+    fun aStreamWaitingOnAServerThatDoesntAnswerSaysSoUntilItPlaysAgain() = runTest {
+        with(rig()) {
+            play(movie())
+            open(600.0)
+            at(100.0)
+            backend.health = { HealthStatus.OFFLINE }
+            engine.report { it.copy(buffering = true) }
+            runCurrent()
+            assertTrue(session.info.value.connectionLost)
+
+            elapse(120.seconds)
+            assertEquals(1, backend.calls.count { it == "checkHealth" }, "asked once per wait")
+            engine.report { it.copy(buffering = false, positionSeconds = 100.5) }
+            runCurrent()
+            assertFalse(session.info.value.connectionLost)
+        }
+    }
+
+    @Test
+    fun aStreamWaitingOnAServerThatAnswersStaysAPlainWait() = runTest {
+        with(rig()) {
+            play(movie())
+            open(600.0)
+            at(100.0)
+            engine.report { it.copy(buffering = true) }
+            runCurrent()
+            engine.report { it.copy(positionSeconds = 100.5) }
+            elapse(60.seconds)
+            assertFalse(session.info.value.connectionLost)
+            assertEquals(1, backend.calls.count { it == "checkHealth" }, "asked once per wait")
+            assertEquals(1, engine.state.playbackRestarts, "nothing reopens")
         }
     }
 
@@ -1009,6 +1228,35 @@ class PlaybackSessionTest {
             session.close()
             idle()
             assertTrue(preview.disposed)
+        }
+    }
+
+    @Test
+    fun aDownloadedCopyPreviewsFromWhatItsDownloadSavedWithoutAskingTheServer() = runTest {
+        with(rig()) {
+            downloads.add(FakeDownloads.Copy("srv", "m1", listOf("content://sdcard/m1.mkv")))
+            val saved = FakeScrubPreview()
+            downloads.scrubPreviews["srv:m1"] = saved
+            backend.scrubPreviews = { FakeScrubPreview() }
+            play(movie())
+            open(600.0)
+            idle()
+            assertSame(saved, session.info.value.scrubPreview)
+            assertEquals(0, backend.scrubPreviewRequests)
+        }
+    }
+
+    @Test
+    fun aDownloadedCopyOfflinePreviewsFromWhatItsDownloadSaved() = runTest {
+        with(rig()) {
+            servers.hidden += ServerId("srv")
+            downloads.add(FakeDownloads.Copy("srv", "m1", listOf("content://sdcard/m1.mkv")))
+            val saved = FakeScrubPreview()
+            downloads.scrubPreviews["srv:m1"] = saved
+            play(movie())
+            open(600.0)
+            idle()
+            assertSame(saved, session.info.value.scrubPreview)
         }
     }
 
@@ -1418,6 +1666,16 @@ class PlaybackSessionTest {
     }
 
     @Test
+    fun aShuffleLeftFromAnotherPlayDoesNotStartAMovieOutsideItsQueueOver() = runTest {
+        with(rig()) {
+            settings.set(AppSettings.shuffleStartsFromBeginning, true)
+            playbackState.setPlaybackFromLocalQueue(LocalPlayQueue(listOf(episode("e1", 1), episode("e2", 2)), currentIndex = 0, shuffled = true))
+            play(movie(viewOffsetMs = 60_000))
+            assertEquals(60.seconds, backend.initializations.single().startPosition)
+        }
+    }
+
+    @Test
     fun anEpisodeOpenedOnItsOwnKeepsTheSeriesQueueItsLookupBuilt() = runTest {
         with(rig(BackendKind.EMBY)) {
             val series = listOf(episode("e1", 1, BackendKind.EMBY), episode("e2", 2, BackendKind.EMBY), episode("e3", 3, BackendKind.EMBY))
@@ -1597,6 +1855,19 @@ class PlaybackSessionTest {
             play(movie())
             assertEquals(listOf(0), opened)
             assertEquals(1, engine.loads.size)
+        }
+    }
+
+    @Test
+    fun aPlayThatNamesNoVersionPlaysTheVersionSavedForTheSeries() = runTest {
+        with(rig(BackendKind.JELLYFIN)) {
+            val first = episode("e1", 1).copy(mediaVersions = SessionBackend.VERSIONS)
+            MediaVersionPreferences(settings).save(first, MediaVersionPreference.forVersion(SessionBackend.VERSIONS[1], 1))
+            play(episode("e2", 2).copy(mediaVersions = SessionBackend.VERSIONS))
+            with(backend.initializations.single()) {
+                assertEquals(1, selectedMediaIndex)
+                assertEquals(SessionBackend.VERSIONS[1].signature, preferredVersionSignature)
+            }
         }
     }
 

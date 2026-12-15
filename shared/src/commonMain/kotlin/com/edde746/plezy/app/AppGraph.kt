@@ -10,11 +10,7 @@ import com.edde746.plezy.model.MediaItem
 import com.edde746.plezy.music.PlaybackCoordinator
 import com.edde746.plezy.net.NetworkState
 import com.edde746.plezy.net.PlezyHttpClient
-import com.edde746.plezy.playback.AudioChannels
-import com.edde746.plezy.playback.CustomShader
-import com.edde746.plezy.playback.Downmix
-import com.edde746.plezy.playback.ShaderPreset
-import com.edde746.plezy.playback.VideoFit
+import com.edde746.plezy.playback.mpv.MpvStartup
 import com.edde746.plezy.presentation.player.DiscordPosters
 import com.edde746.plezy.presentation.player.PictureChoices
 import com.edde746.plezy.presentation.player.PlayerChoices
@@ -24,7 +20,6 @@ import com.edde746.plezy.secrets.SecretStore
 import com.edde746.plezy.settings.AppSettings
 import com.edde746.plezy.settings.ScopedPlayerPref
 import com.edde746.plezy.settings.ScopedPlayerPrefs
-import com.edde746.plezy.settings.parseMpvConfigText
 import com.edde746.plezy.trackers.BuildTrackerConfig
 import com.edde746.plezy.trackers.TrackerHub
 import com.edde746.plezy.trackers.TrackerTokenStore
@@ -33,6 +28,11 @@ import com.edde746.plezy.trackers.ids.AnimeMappings
 import com.edde746.plezy.trackers.ids.mediaTrackerIdResolvers
 import com.edde746.plezy.trackers.relay.OAuthRelayClient
 import com.edde746.plezy.trackers.trackerProviders
+import dev.edde746.mpv.engine.AudioChannels
+import dev.edde746.mpv.engine.CustomShader
+import dev.edde746.mpv.engine.Downmix
+import dev.edde746.mpv.engine.ShaderPreset
+import dev.edde746.mpv.engine.VideoFit
 import io.ktor.client.HttpClient
 import kotlin.time.Clock
 import kotlin.time.TimeSource
@@ -74,8 +74,9 @@ enum class BuildFlavor {
  * and the state the platform reports (network, foreground, visibility).
  *
  * Construct it off the main thread (it opens the database); use the rest from the main thread. [scope] is the app's
- * main-thread scope: stores and sessions run in it. [requestDispatcher] is where a play's start reads the database and
- * asks its server, off the main thread ([com.edde746.plezy.playback.session.PlaybackEnvironment.requests]).
+ * main-thread scope: stores and sessions run in it. [requestDispatcher] is where work runs off the main thread: each
+ * media-server client's calls, on one thread at a time per client, the Seerr account's, and a play's start as it reads
+ * the database ([com.edde746.plezy.playback.session.PlaybackEnvironment.requests]).
  *
  * @param appVersion as About shows it ("2.26.0"); sent as `User-Agent: Plezy/<version>` by the HTTP client and the
  *   player.
@@ -248,6 +249,7 @@ class AppGraph internal constructor(
             AppSettings.rememberedBrightnessLevel, AppSettings.seekTimeSmall, AppSettings.seekTimeLarge,
             AppSettings.videoPlayerNavigationEnabled, AppSettings.keyboardHotkeys, AppSettings.downmixCenterBoost,
             AppSettings.audioDownmixNormalize, AppSettings.showPlaybackInfo, AppSettings.autoHidePlaybackInfo, AppSettings.ambientLighting,
+            AppSettings.forceTvMode,
         )
 
         override val choices = combine(settings.observe(), settings.observe(player)) { it, values ->
@@ -257,7 +259,7 @@ class AppGraph internal constructor(
                 audioChannels = it.audioChannels,
                 hdr = it.hdr,
                 audioOutputDevice = values[4] as String,
-                configAudioDevice = parseMpvConfigText(it.mpvConfigText).any { (name, _) -> name == "audio-device" },
+                configAudioDevice = "audio-device" in MpvStartup.userConfig(it).keys,
                 sleepTimerMinutes = values[5] as Int,
                 dolbyVisionConversion = it.dvConversionMode,
                 brightnessSwipe = it.brightnessSwipe,
@@ -276,6 +278,7 @@ class AppGraph internal constructor(
                 seekSeconds = values[8] as Int,
                 longSeekSeconds = values[9] as Int,
                 playerNavigation = values[10] as Boolean?,
+                forceTvMode = values[17] as Boolean,
                 hotkeys = Hotkeys.decode(values[11] as JsonObject),
             )
         }

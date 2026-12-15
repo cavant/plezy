@@ -81,7 +81,6 @@ struct LiveTvScreenView: View {
 
     @Environment(\.formFactor) private var formFactor
     @Environment(\.screenSides) private var sides
-    @Environment(\.dimens) private var dimens
     @FocusState private var field: LiveTvField?
     /// Bumped to put focus on the guide's first channel.
     @State private var guideEntry = 0
@@ -150,7 +149,7 @@ struct LiveTvScreenView: View {
                 Spacer(minLength: 0)
                 HStack(spacing: 16) {
                     ForEach(state.actions, id: \.action) { action in
-                        IconButton(systemImage: symbol(action), label: action.label, id: "livetv.action.\(actionId(action.action))") {
+                        IconButton(systemImage: symbol(action), label: action.label, id: "livetv.action.\(actionId(action.action))", busy: action.busy) {
                             model.screen.screen.perform(action: action.action)
                         }
                         .accessibilityAddTraits(action.active ? .isSelected : [])
@@ -192,9 +191,17 @@ struct LiveTvScreenView: View {
             } actions: {
                 ForEach(state.actions, id: \.action) { action in
                     Button { model.screen.screen.perform(action: action.action) } label: {
-                        Label(action.label, systemImage: symbol(action))
+                        Label {
+                            Text(action.label)
+                        } icon: {
+                            // While its request runs, a spinner in the symbol's place (the button keeps its size).
+                            Image(systemName: symbol(action))
+                                .opacity(action.busy ? 0 : 1)
+                                .overlay { if action.busy { ProgressView().controlSize(.small) } }
+                        }
                     }
                     .accessibilityLabel(action.label)
+                    .accessibilityValue(action.busy ? T.shared.common.loading : "")
                     .accessibilityAddTraits(action.active ? .isSelected : [])
                     .accessibilityIdentifier("livetv.action.\(actionId(action.action))")
                     .focused($field, equals: .action(action.action))

@@ -13,12 +13,12 @@ import com.edde746.plezy.playback.players.ExternalPlayerLaunch
 import com.edde746.plezy.playback.players.ExternalPlayerLauncher
 import com.edde746.plezy.playback.players.ExternalPlayerPlatform
 import com.edde746.plezy.playback.players.FakeProbe
-import com.edde746.plezy.playback.SubtitleFonts
 import com.edde746.plezy.playback.players.PlayerInstallProbe
 import com.edde746.plezy.profiles.Profile
 import com.edde746.plezy.settings.AccountPreferencesController
 import com.edde746.plezy.settings.PreferencesAccount
 import com.edde746.plezy.updates.AppUpdates
+import dev.edde746.mpv.engine.SubtitleFonts
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -102,6 +102,13 @@ internal class FakeSettingsSession : SettingsSession {
         onLocationReset()
         locationResets++
     }
+
+    /** The errors shown over the app, oldest first. */
+    val notices = mutableListOf<String>()
+
+    override fun notifyError(text: String) {
+        notices += text
+    }
 }
 
 /** External players on [platform]; detection answers from [probe]; launches succeed. */
@@ -114,7 +121,8 @@ internal class FakePlayerApps(
 
 /**
  * A dispatcher that runs on [inner] until [held]: then it keeps what is dispatched to it and runs it, in order, once
- * released. The settings' database runs on one, so a test holds a write in flight.
+ * released. The settings' database runs on one, so a test holds a write in flight. [onDispatch] runs on the thread
+ * that dispatches, as it dispatches.
  */
 internal class HoldableDispatcher(private val inner: CoroutineDispatcher) : CoroutineDispatcher() {
     private val queued = ArrayDeque<Pair<CoroutineContext, Runnable>>()
@@ -130,7 +138,10 @@ internal class HoldableDispatcher(private val inner: CoroutineDispatcher) : Coro
             }
         }
 
+    var onDispatch: () -> Unit = {}
+
     override fun dispatch(context: CoroutineContext, block: Runnable) {
+        onDispatch()
         if (held) queued.addLast(context to block) else inner.dispatch(context, block)
     }
 }

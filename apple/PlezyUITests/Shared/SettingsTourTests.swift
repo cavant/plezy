@@ -225,6 +225,26 @@ final class SettingsTourTests: PlezyUITestCase {
         return found
     }
 
+    /// Allow casting to this device until the user sets it: on for a Mac or an Apple TV, off for an iPhone or iPad.
+    func testCastingIsAllowedByDefaultOnTvsAndMacsOnly() {
+        launchDev(arguments: ["--dev-open", "settings"])
+        require("settings.screen", timeout: 90, "the settings screen")
+        #if os(tvOS)
+        focus("settings.row.cast_allow")
+        let allow = element("settings.row.cast_allow")
+        #else
+        let allow = reveal("settings.row.cast_allow")
+        #endif
+        if !waitUntil(10, { allow.exists }) { return fail("the hub has no Allow casting row") }
+        shot("allow casting")
+        let value = (allow.value as? NSNumber).map { "\($0.intValue)" } ?? allow.value as? String ?? ""
+        #if os(iOS)
+        XCTAssertEqual(value, "0", "an iPhone or iPad receives casts only once its user allows it")
+        #else
+        XCTAssertEqual(value, "1", "a Mac or an Apple TV receives casts until its user turns it off")
+        #endif
+    }
+
     /// The hub's top tile in the build's own Supporter mode (`--dev-supporter build`): the
     /// App Store's iPhone, iPad and Apple TV builds (the test build's flavor; Apple TV in every build) sell the perks,
     /// so the Supporter tile leads the hub; the Mac's DMG gives them free and links to donations instead.
@@ -324,6 +344,27 @@ final class SettingsTourTests: PlezyUITestCase {
             let window = app.windows.firstMatch.frame
             XCTAssertTrue(row.frame.minX >= window.minX && row.frame.maxX <= window.maxX, "in \(language) the row \(row.frame) runs off the screen \(window)")
             shot("\(platform) countdown at zero \(language)")
+        }
+    }
+
+    /// Video Playback's quality choices in the run's language (`PLEZY_LANGUAGE`), no server needed: the default
+    /// quality's bitrates with the language's decimal separator and units, and the music quality's.
+    func testQualityChoicesInTheRunsLanguage() {
+        launchDev(settings: ["theme_mode=dark"], arguments: ["--dev-open", "settings"])
+        require("settings.screen", timeout: 90, "the settings screen")
+        let playback = reveal("settings.row.playback")
+        guard playback.exists else { return fail("no Video Playback row") }
+        press(playback)
+        require("settings.page.video_playback", "the Video Playback page")
+        for (id, name) in [("default_quality_preset", "default quality"), ("music_quality_preset", "music quality")] {
+            let row = reveal("settings.row.\(id)")
+            guard row.exists else { return fail("no \(name) row") }
+            press(row)
+            // The menu opens with nothing to wait on before the shot.
+            Thread.sleep(forTimeInterval: 1)
+            shotOfMenu("\(platform) \(name) choices \(Self.languages.joined(separator: ","))")
+            app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05)).tap()
+            Thread.sleep(forTimeInterval: 1)
         }
     }
     #endif
@@ -857,31 +898,6 @@ final class SettingsTourTests: PlezyUITestCase {
         XCTAssertTrue(focused("settings.row.playback"), "focus back on Video Playback")
     }
 
-    /// Moves focus with the remote until `id` has it: down first, then up; false when it never does.
-    @discardableResult
-    private func focus(_ id: String, presses: Int = 40) -> Bool {
-        for direction in [XCUIRemote.Button.down, .up] {
-            for _ in 0..<presses {
-                if focused(id) { return true }
-                XCUIRemote.shared.press(direction)
-                _ = waitUntil(0.25) { focused(id) }
-            }
-        }
-        if focused(id) { return true }
-        let tree = XCTAttachment(string: app.debugDescription)
-        tree.name = "element tree: no focus on \(id)"
-        tree.lifetime = .keepAlways
-        add(tree)
-        return false
-    }
-
-    /// Whether the element `id` has focus, or the focused element holds it (a form's row: its cell takes focus).
-    private func focused(_ id: String) -> Bool {
-        let all = app.descendants(matching: .any)
-        if all.matching(NSPredicate(format: "identifier == %@ AND hasFocus == true", id)).count > 0 { return true }
-        let focusedElement = all.matching(NSPredicate(format: "hasFocus == true")).firstMatch
-        return focusedElement.exists && focusedElement.descendants(matching: .any).matching(identifier: id).count > 0
-    }
     #endif
 
     // MARK: Helpers
@@ -1028,13 +1044,6 @@ final class SettingsTourTests: PlezyUITestCase {
         Thread.sleep(forTimeInterval: 1)
     }
 
-    private func press(_ target: XCUIElement) {
-        #if os(macOS)
-        target.click()
-        #else
-        target.tap()
-        #endif
-    }
 
     /// Picks a destination of the chrome. The Mac's rail opens under the pointer with taller items than collapsed: the
     /// pointer rests on the item first, and the click finds it where the open rail moved it.

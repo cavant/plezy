@@ -1,18 +1,22 @@
 package com.edde746.plezy.playback.session
 
+import com.edde746.plezy.backend.MediaServerHttpErrorType
+import com.edde746.plezy.backend.MediaServerHttpException
 import com.edde746.plezy.backend.PlaybackFailureReason
 import com.edde746.plezy.backend.TranscodeQualityPreset
 import com.edde746.plezy.model.BackendKind
 import com.edde746.plezy.model.ServerId
 import com.edde746.plezy.playback.PlaybackFailure
-import com.edde746.plezy.playback.TrackKind
+import dev.edde746.mpv.engine.TrackKind
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -49,7 +53,7 @@ class PlaybackSessionReloadTest {
     }
 
     @Test
-    fun aSwitchWhileAReloadRunsIsRefused() = runTest {
+    fun aPickWhileASwitchResolvesReplacesItAndTheLastPickOpens() = runTest {
         with(rig()) {
             play(movie())
             open(600.0)
@@ -58,16 +62,133 @@ class PlaybackSessionReloadTest {
             backend.initializationGate = gate
             session.selectQuality(TranscodeQualityPreset.P720_2MBPS)
             runCurrent()
+            assertTrue(session.info.value.resolving, "the switch shows the player loading")
+            session.selectQuality(TranscodeQualityPreset.P480_1_5MBPS)
             session.selectVersion(1)
-            session.selectSourceTrack(TrackKind.AUDIO, 5)
-            session.selectSourceTrack(TrackKind.SUBTITLE, 9)
+            runCurrent()
+            with(session.info.value) {
+                assertTrue(resolving)
+                assertEquals(1, versionIndex, "the version picked last shows")
+                assertEquals(TranscodeQualityPreset.P480_1_5MBPS, quality?.selected, "the quality picked last shows")
+            }
+            gate.complete(Unit)
+            idle()
+            assertEquals(2, backend.initializations.size, "the first open and the last switch alone")
+            assertEquals(TranscodeQualityPreset.P480_1_5MBPS, backend.initializations.last().qualityPreset)
+            assertEquals(1, backend.initializations.last().selectedMediaIndex)
+            assertEquals(listOf("https://srv/m1/v1080", "https://srv/m1/transcode/P480_1_5MBPS"), engine.loads.map { it.url })
+            assertEquals(60.0, engine.loads.last().startSeconds)
+            assertEquals(false, engine.pauses.last(), "playing before, playing after")
+            assertFalse(session.info.value.resolving)
+        }
+    }
+
+    @Test
+    fun aSwitchThatReplacedAnotherAndFailsGoesBackToTheFileBeforeBoth() = runTest {
+        with(rig()) {
+            play(movie())
+            open(600.0)
+            at(60.0)
+            val shown = session.info.value.quality
+            val gate = CompletableDeferred<Unit>()
+            backend.initializationGate = gate
+            backend.initialize = { options ->
+                if (options.qualityPreset == TranscodeQualityPreset.P480_1_5MBPS) throw MediaServerHttpException(MediaServerHttpErrorType.CONNECTION_ERROR, "unreachable")
+                SessionBackend.streamOf(options)
+            }
+            session.selectQuality(TranscodeQualityPreset.P720_2MBPS)
+            runCurrent()
+            session.selectQuality(TranscodeQualityPreset.P480_1_5MBPS)
             runCurrent()
             gate.complete(Unit)
             idle()
-            assertEquals(2, backend.initializations.size, "the first open and the quality switch alone")
-            assertEquals(TranscodeQualityPreset.P720_2MBPS, backend.initializations.last().qualityPreset)
-            assertEquals(0, backend.initializations.last().selectedMediaIndex)
-            assertEquals(listOf("https://srv/m1/v1080", "https://srv/m1/transcode/P720_2MBPS"), engine.loads.map { it.url })
+            assertEquals(listOf("https://srv/m1/v1080"), engine.loads.map { it.url }, "neither switch opened")
+            with(session.info.value) {
+                assertFalse(resolving)
+                assertEquals(shown, quality, "the quality playing shows again")
+                assertNotNull(notice, "the failure says so")
+            }
+            assertEquals(false, engine.pauses.last(), "the file before plays on")
+        }
+    }
+
+    @Test
+    fun aQualitySwitchThatFailsLeavesTheNextEpisodeAtTheQualityBefore() = runTest {
+        with(rig(BackendKind.JELLYFIN)) {
+            val first = episode("e1", 1)
+            backend.episodes = listOf(first, episode("e2", 2))
+            play(first)
+            open(1200.0)
+            at(600.0)
+            idle()
+            val before = backend.initializations.single().qualityPreset
+            backend.initialize = { options ->
+                if (options.qualityPreset == TranscodeQualityPreset.P720_2MBPS) throw MediaServerHttpException(MediaServerHttpErrorType.CONNECTION_ERROR, "unreachable")
+                SessionBackend.streamOf(options)
+            }
+            session.selectQuality(TranscodeQualityPreset.P720_2MBPS)
+            idle()
+            session.playNextEpisode()
+            idle()
+            assertEquals("e2", backend.initializations.last().metadata.id)
+            assertEquals(before, backend.initializations.last().qualityPreset)
+        }
+    }
+
+    @Test
+    fun aSwitchTheServerAnswersWithAnotherStrictVersionGoesBackToTheFileBefore() = runTest {
+        with(rig(BackendKind.JELLYFIN)) {
+            backend.initialize = { options ->
+                val stream = SessionBackend.streamOf(options)
+                if (options.qualityPreset == TranscodeQualityPreset.P720_2MBPS) stream.copy(selectedMediaIndex = 0, selectedMediaSourceId = "v1080") else stream
+            }
+            play(movie(backend = BackendKind.JELLYFIN)) { it.copy(mediaIndex = 1, mediaSourceId = "v4k", strictMediaSelection = true) }
+            open(600.0)
+            at(60.0)
+            val loads = engine.loads.map { it.url }
+            session.selectQuality(TranscodeQualityPreset.P720_2MBPS)
+            idle()
+            assertEquals(loads, engine.loads.map { it.url }, "the switch opened nothing")
+            with(session.info.value) {
+                assertNull(failure, "the file before plays on")
+                assertNotNull(notice, "the failure says so")
+            }
+            assertEquals(false, engine.pauses.last(), "the file before plays on")
+        }
+    }
+
+    @Test
+    fun aPlexVersionSwitchOfAStrictPlayOpensTheVersionTheServerChoseByIndex() = runTest {
+        with(rig()) {
+            backend.initialize = { SessionBackend.streamOf(it).copy(selectedMediaSourceId = null) }
+            play(movie()) { it.copy(mediaIndex = 0, mediaSourceId = "v1080", strictMediaSelection = true) }
+            open(600.0)
+            at(60.0)
+            session.selectVersion(1)
+            idle()
+            assertEquals(listOf("https://srv/m1/v1080", "https://srv/m1/v4k"), engine.loads.map { it.url })
+            assertNull(session.info.value.failure)
+        }
+    }
+
+    @Test
+    fun aSwitchToASourceWithoutAFileGoesBackToTheFileBefore() = runTest {
+        with(rig()) {
+            backend.initialize = { options ->
+                val stream = SessionBackend.streamOf(options)
+                if (options.qualityPreset == TranscodeQualityPreset.P720_2MBPS) stream.copy(videoUrl = null) else stream
+            }
+            play(movie())
+            open(600.0)
+            at(60.0)
+            session.selectQuality(TranscodeQualityPreset.P720_2MBPS)
+            idle()
+            assertEquals(listOf("https://srv/m1/v1080"), engine.loads.map { it.url }, "the switch opened nothing")
+            with(session.info.value) {
+                assertNull(failure, "the file before plays on")
+                assertNotNull(notice, "the failure says so")
+            }
+            assertEquals(false, engine.pauses.last(), "the file before plays on")
         }
     }
 

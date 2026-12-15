@@ -95,4 +95,42 @@ class ShieldCustomModulesTest {
     )
     assertNull(AndroidForkInstallerUpdater.parseExpectedSha256(manifest, "plezy-x86_64.apk"))
   }
+
+  @Test
+  fun temporaryMpvOptionsOverlayAndAlwaysRestoreEvenOnFailure() {
+    var current = mapOf("ao" to "null", "demuxer-max-bytes" to "32MiB")
+    var observedDuringCall: Map<String, String> = emptyMap()
+
+    val result = ShieldAndroidPlatform.withTemporaryMpvOptions(
+      getOptions = { current },
+      setOptions = { current = it },
+      extraOptions = mapOf("demuxer-max-bytes" to "64MiB", "vd-queue-enable" to "yes"),
+    ) {
+      observedDuringCall = current
+      "ok"
+    }
+
+    assertEquals("ok", result)
+    assertEquals("null", observedDuringCall["ao"])
+    assertEquals("64MiB", observedDuringCall["demuxer-max-bytes"])
+    assertEquals("yes", observedDuringCall["vd-queue-enable"])
+    assertEquals(mapOf("ao" to "null", "demuxer-max-bytes" to "32MiB"), current)
+
+    var threw = false
+    try {
+      ShieldAndroidPlatform.withTemporaryMpvOptions(
+        getOptions = { current },
+        setOptions = { current = it },
+        extraOptions = mapOf("glsl-shaders" to ""),
+      ) {
+        assertEquals("", current["glsl-shaders"])
+        throw IllegalStateException("boom")
+      }
+    } catch (_: IllegalStateException) {
+      threw = true
+    }
+
+    assertTrue(threw)
+    assertEquals(mapOf("ao" to "null", "demuxer-max-bytes" to "32MiB"), current)
+  }
 }

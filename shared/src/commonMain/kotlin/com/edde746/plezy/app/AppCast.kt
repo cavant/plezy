@@ -20,6 +20,7 @@ import com.edde746.plezy.cast.ServerLimits
 import com.edde746.plezy.cast.CastDiscovery
 import com.edde746.plezy.secrets.MemorySecretStore
 import com.edde746.plezy.servers.childScope
+import dev.edde746.mpv.engine.TrackKind
 import kotlinx.coroutines.flow.flowOf
 import com.edde746.plezy.image.ImageKind
 import com.edde746.plezy.image.PixelSize
@@ -30,6 +31,7 @@ import com.edde746.plezy.jellyfin.JellyfinConnection
 import com.edde746.plezy.livetv.LiveTvStartPosition
 import com.edde746.plezy.livetv.liveTvLaunch
 import com.edde746.plezy.livetv.LiveTvLaunchResult
+import com.edde746.plezy.livetv.playback.LivePlayerSession
 import com.edde746.plezy.log.Log
 import com.edde746.plezy.model.BackendKind
 import com.edde746.plezy.model.FormFactor
@@ -41,7 +43,6 @@ import com.edde746.plezy.music.MusicPlaybackService
 import com.edde746.plezy.music.MusicPlaybackStatus
 import com.edde746.plezy.playback.session.PlayRequest
 import com.edde746.plezy.playback.session.PlaybackSession
-import com.edde746.plezy.playback.TrackKind
 import com.edde746.plezy.plex.PlexClient
 import com.edde746.plezy.plex.PlexConnection
 import com.edde746.plezy.plex.PlexServer
@@ -372,6 +373,7 @@ internal class AppCast(
         private fun videoState(active: ActivePlayback, ui: PlayerUiState, timeline: TimelineState, senderName: String): CastState {
             val item = (active.session as? PlaybackSession)?.opened?.value?.item ?: (active.request as? PlayRequest.Live)?.launch?.item
             val sourceAudio = ui.sourceAudioTracks.isNotEmpty()
+            val sourceSubtitles = ui.sourceSubtitleTracks.isNotEmpty()
             return CastState(
                 kind = if (ui.mode == PlaybackMode.VIDEO) CastMediaKind.VIDEO else CastMediaKind.LIVE,
                 title = ui.title,
@@ -386,7 +388,9 @@ internal class AppCast(
                 audio = (if (sourceAudio) ui.sourceAudioTracks else ui.audioTracks).map { track ->
                     CastOption("${if (sourceAudio) SOURCE else TRACK}${track.id}", track.label, track.detail, track.selected)
                 },
-                subtitles = ui.subtitleTracks.map { CastOption("$TRACK${it.id ?: OFF}", it.label, it.detail, it.selected) },
+                subtitles = (if (sourceSubtitles) ui.sourceSubtitleTracks else ui.subtitleTracks).map { track ->
+                    CastOption("${if (sourceSubtitles) SOURCE else TRACK}${track.id ?: OFF}", track.label, track.detail, track.selected)
+                },
                 qualities = ui.versions?.qualities.orEmpty().mapIndexed { index, choice -> CastOption("$index", choice.label, choice.detail, choice.selected) },
                 hasPrevious = ui.episodes?.previous == true,
                 hasNext = ui.episodes?.next == true,
@@ -396,21 +400,23 @@ internal class AppCast(
         }
 
         private suspend fun playMusic(item: CastItem.Music, server: MediaBackend, senderName: String) {
-            val tracks = try {
+            val fetched = try {
                 coroutineScope {
-                    item.trackIds.chunked(MUSIC_FETCHES).flatMap { chunk -> chunk.map { id -> async { server.fetchItem(id) } }.awaitAll() }.filterNotNull()
+                    item.trackIds.chunked(MUSIC_FETCHES).flatMap { chunk -> chunk.map { id -> async { server.fetchItem(id) } }.awaitAll() }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 throw CastLoadException(CastFailure.PLAYBACK_FAILED, "Couldn't fetch the tracks", e)
             }
+            val tracks = fetched.filterNotNull()
             if (tracks.isEmpty()) throw CastLoadException(CastFailure.PLAYBACK_FAILED, "No track to play")
-            val startId = item.trackIds.getOrNull(item.startIndex)
+            // The start's place among the tracks that loaded.
+            val start = fetched.getOrNull(item.startIndex)?.let { fetched.subList(0, item.startIndex).count { it != null } }
             setMusicServer(server)
             music.playFromList(
                 tracks,
-                tracks.firstOrNull { it.id == startId },
+                start,
                 MusicPlayContext(item.title, item.context),
                 item.shuffle,
                 initialPosition = item.startMs?.milliseconds,
@@ -420,10 +426,15 @@ internal class AppCast(
                 setMusicServer(null)
                 throw CastLoadException(CastFailure.PLAYBACK_FAILED, "The music didn't start")
             }
+            if (music.state.value.status == MusicPlaybackStatus.ERROR) {
+                music.stop()
+                setMusicServer(null)
+                throw CastLoadException(CastFailure.PLAYBACK_FAILED, "The music didn't start")
+            }
             musicRevision = revision
             fun now(state: com.edde746.plezy.music.MusicState, position: kotlin.time.Duration): CastState? {
                 val track = state.currentTrack
-                if (music.queueSessionRevision != revision || track == null || state.status == MusicPlaybackStatus.IDLE) return null
+                if (music.queueSessionRevision != revision || track == null || state.status == MusicPlaybackStatus.IDLE || state.status == MusicPlaybackStatus.ERROR) return null
                 return CastState(
                     kind = CastMediaKind.MUSIC,
                     title = track.title.orEmpty(),
@@ -470,7 +481,10 @@ internal class AppCast(
                     command.key.startsWith(SOURCE) -> PlayerCommand.SelectSourceTrack(TrackKind.AUDIO, command.key.removePrefix(SOURCE).toIntOrNull())
                     else -> PlayerCommand.SelectTrack(TrackKind.AUDIO, command.key.removePrefix(TRACK).toLongOrNull())
                 }
-                is CastCommand.Subtitle -> PlayerCommand.SelectTrack(TrackKind.SUBTITLE, command.key.removePrefix(TRACK).toLongOrNull())
+                is CastCommand.Subtitle -> when {
+                    command.key.startsWith(SOURCE) -> PlayerCommand.SelectSourceTrack(TrackKind.SUBTITLE, command.key.removePrefix(SOURCE).toIntOrNull())
+                    else -> PlayerCommand.SelectTrack(TrackKind.SUBTITLE, command.key.removePrefix(TRACK).toLongOrNull())
+                }
                 is CastCommand.Quality -> command.key.toIntOrNull()?.let { ui.versions?.qualities?.getOrNull(it)?.command }
                 CastCommand.Next -> PlayerCommand.NextEpisode
                 CastCommand.Previous -> PlayerCommand.PreviousEpisode
@@ -524,7 +538,11 @@ internal class AppCast(
                         )
                         (opened?.item?.serverId ?: request.serverId.value) to video
                     }
-                    is PlayRequest.Live -> request.launch.serverId.value to liveItem(request)
+                    is PlayRequest.Live -> {
+                        // The channel playing now (a zap moved on from the launch's), else the launch's.
+                        val live = (active.session as? LivePlayerSession)?.let { request.copy(launch = it.playing) } ?: request
+                        live.launch.serverId.value to liveItem(live)
+                    }
                     is PlayRequest.Url -> null
                 }
             }

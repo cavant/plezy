@@ -26,9 +26,6 @@ class JellyfinTrickplay private constructor(
         return tile
     }
 
-    /** The tile showing [timeMs], without prefetching; null when disposed or the manifest is degenerate. */
-    fun tileAt(timeMs: Long): ScrubFrame.SheetTile? = locate(timeMs)?.second
-
     private fun locate(timeMs: Long): Pair<Int, ScrubFrame.SheetTile>? {
         if (disposed || info.thumbnailCount <= 0 || info.interval <= 0) return null
         val tilesPerSheet = info.tileWidth * info.tileHeight
@@ -63,11 +60,13 @@ class JellyfinTrickplay private constructor(
             targetTooltipWidth: Int = TARGET_TOOLTIP_WIDTH,
             warm: ((String) -> Unit)? = null,
             sheetUrl: (width: Int, sheetIndex: Int) -> String,
-        ): JellyfinTrickplay? {
-            if (manifest.isEmpty()) return null
+        ): JellyfinTrickplay? = preferred(manifest, targetTooltipWidth)?.let { JellyfinTrickplay(it, sheetUrl, warm) }
+
+        /** The manifest entry the previews use: the smallest width ≥ [targetTooltipWidth], else the largest; null when empty. */
+        fun preferred(manifest: Map<Int, TrickplayInfo>, targetTooltipWidth: Int = TARGET_TOOLTIP_WIDTH): TrickplayInfo? {
             val widths = manifest.keys.sorted()
-            val preferred = widths.firstOrNull { it >= targetTooltipWidth } ?: widths.last()
-            return JellyfinTrickplay(manifest.getValue(preferred), sheetUrl, warm)
+            val width = widths.firstOrNull { it >= targetTooltipWidth } ?: widths.lastOrNull() ?: return null
+            return manifest.getValue(width)
         }
     }
 }

@@ -17,21 +17,25 @@ import kotlin.coroutines.cancellation.CancellationException
 private const val TAG = "MusicNavigation"
 private const val PLAYLIST_PAGE_SIZE = 200
 
-/** Plays [tracks] ([offline]: their downloaded copies only); true when a track is current afterwards (a failed start leaves none). */
+/**
+ * Plays [tracks] from [startIndex] ([offline]: their downloaded copies only); true when a track is current afterwards,
+ * which a start that failed for good also leaves, parked with [MusicPlaybackStatus.ERROR].
+ */
 suspend fun MusicPlayback.playTracks(
     tracks: List<MediaItem>,
-    startTrack: MediaItem? = null,
+    startIndex: Int? = null,
     playContext: MusicPlayContext,
     shuffle: Boolean = false,
     offline: Boolean = false,
 ): Boolean {
-    playFromList(tracks, startTrack, playContext, shuffle, offline = offline)
+    playFromList(tracks, startIndex, playContext, shuffle, offline = offline)
     return state.value.currentTrack != null
 }
 
 /**
  * Fetches a track list with [fetch], then plays it, under one play intent claimed before the fetch: a slow fetch
- * never replaces a queue the user started later (it returns false silently).
+ * never replaces a queue the user started later (it returns false silently). Meanwhile the play shows as pending under
+ * [playContext]'s title, with [picked]'s artwork (the artist or album picked).
  *
  * [onError] reports a failed fetch while the intent is still current; null rethrows it. [onEmpty] handles an empty
  * result; null hands the empty list on (which plays nothing).
@@ -39,36 +43,41 @@ suspend fun MusicPlayback.playTracks(
 suspend fun MusicPlayback.playFetchedTracks(
     fetch: suspend () -> List<MediaItem>,
     playContext: MusicPlayContext,
+    picked: MediaItem? = null,
     onError: ((Throwable) -> Unit)? = null,
     onEmpty: (() -> Unit)? = null,
-    startTrack: MediaItem? = null,
+    startIndex: Int? = null,
     shuffle: Boolean = false,
 ): Boolean {
-    val intent = beginPlayIntent()
-    val tracks = try {
-        fetch()
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
+    val intent = beginPlayIntent(MusicPendingPlay(playContext.title, picked))
+    try {
+        val tracks = try {
+            fetch()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isPlayIntentCurrent(intent)) return false
+            if (onError == null) throw e
+            onError(e)
+            return false
+        }
         if (!isPlayIntentCurrent(intent)) return false
-        if (onError == null) throw e
-        onError(e)
-        return false
+        if (tracks.isEmpty() && onEmpty != null) {
+            onEmpty()
+            return false
+        }
+        return playTracks(tracks, startIndex, playContext, shuffle)
+    } finally {
+        endPlayIntent(intent)
     }
-    if (!isPlayIntentCurrent(intent)) return false
-    if (tracks.isEmpty() && onEmpty != null) {
-        onEmpty()
-        return false
-    }
-    return playTracks(tracks, startTrack, playContext, shuffle)
 }
 
-/** Plays the audio [playlist] (every page of it, or [preloadedItems] when the caller holds them all). */
+/** Plays the audio [playlist] (every page of it, or [preloadedItems] when the caller holds them all) from [startIndex]. */
 suspend fun MusicPlayback.playAudioPlaylist(
     backend: MediaBackend,
     playlist: MediaPlaylist,
     shuffle: Boolean = false,
-    startTrack: MediaItem? = null,
+    startIndex: Int? = null,
     preloadedItems: List<MediaItem>? = null,
     onError: ((Throwable) -> Unit)? = null,
     onEmpty: (() -> Unit)? = null,
@@ -77,35 +86,39 @@ suspend fun MusicPlayback.playAudioPlaylist(
     playContext = MusicPlayContext(playlist.title, MusicPlayContextKind.PLAYLIST),
     onError = onError,
     onEmpty = onEmpty,
-    startTrack = startTrack,
+    startIndex = startIndex,
     shuffle = shuffle,
 )
 
 /**
  * Plays [track] inside its album's queue, starting at it; plays it alone when it has no album or [backend], the album
  * doesn't hold it, or the album fetch fails. The fallback runs under the album fetch's intent, so it never supersedes
- * a newer request.
+ * a newer request. The track shows as pending while its album loads.
  */
 suspend fun MusicPlayback.playTrackWithAlbumContext(track: MediaItem, backend: MediaBackend?): Boolean {
-    val intent = beginPlayIntent()
-    val albumId = track.parentId
-    if (albumId != null && backend != null) {
-        try {
-            val tracks = backend.fetchAlbumTracks(albumId)
-            val start = tracks.firstOrNull { it.id == track.id }
-            if (!isPlayIntentCurrent(intent)) return false
-            if (start != null) {
-                return playTracks(tracks, start, MusicPlayContext(track.albumTitle ?: "", MusicPlayContextKind.ALBUM))
+    val intent = beginPlayIntent(MusicPendingPlay(track.displayTitle, track))
+    try {
+        val albumId = track.parentId
+        if (albumId != null && backend != null) {
+            try {
+                val tracks = backend.fetchAlbumTracks(albumId)
+                val start = tracks.indexOfFirst { it.id == track.id }
+                if (!isPlayIntentCurrent(intent)) return false
+                if (start >= 0) {
+                    return playTracks(tracks, start, MusicPlayContext(track.albumTitle ?: "", MusicPlayContextKind.ALBUM))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!isPlayIntentCurrent(intent)) return false
+                Log.w(TAG, e) { "Album context fetch failed for track ${track.id}; playing the track alone" }
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (!isPlayIntentCurrent(intent)) return false
-            Log.w(TAG, e) { "Album context fetch failed for track ${track.id}; playing the track alone" }
         }
+        if (!isPlayIntentCurrent(intent)) return false
+        return playTracks(listOf(track), playContext = MusicPlayContext(track.title ?: "", MusicPlayContextKind.TRACKS))
+    } finally {
+        endPlayIntent(intent)
     }
-    if (!isPlayIntentCurrent(intent)) return false
-    return playTracks(listOf(track), playContext = MusicPlayContext(track.title ?: "", MusicPlayContextKind.TRACKS))
 }
 
 /** What the tap site shows after [playInstantMixFeedback]: a mix is never a silent no-op unless superseded. */

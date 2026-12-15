@@ -525,6 +525,121 @@ final class LiveTvTests: PlezyUITestCase {
         XCTAssertFalse(left.contains(rule.id), "the server's rule deleted")
     }
 
+    /// Record on a later airing's details, then Record in its Record Options sheet, each show a spinner while its
+    /// request runs (the test's proxy holds it): Record's in its symbol's place (its value "Loading…") until the
+    /// recording defaults come and the sheet opens, the sheet's Record beside its title until the server has the rule.
+    func testRecordShowsItsWaits() throws {
+        #if os(tvOS)
+        throw XCTSkip("the guide's later airings are reached by taps here; the stores' tests cover the waits")
+        #else
+        let api = try JellyfinApi(server: Self.server)
+        let timersBefore = try api.timers()
+        let rulesBefore = try api.seriesTimers().map(\.id)
+        addTeardownBlock {
+            XCTAssertNoThrow(try api.timers().filter { !timersBefore.contains($0) }.forEach { try api.deleteTimer($0) }, "the recording cancelled")
+            XCTAssertNoThrow(try api.seriesTimers().filter { !rulesBefore.contains($0.id) }.forEach { try api.deleteSeriesTimer($0.id) }, "the rule deleted")
+        }
+        guard let upstream = ServerProxy.upstream(of: Self.server), let proxy = ServerProxy(upstream: upstream) else {
+            return fail("no proxy on the loopback in front of \(Self.server)")
+        }
+        addTeardownBlock { proxy.stop() }
+        launchDev(arguments: ["--dev-server", proxy.server(for: Self.server), "--dev-open", "live_tv"])
+        require("livetv.guide.channel.0", timeout: 90, "the guide's channels")
+        let programs = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'livetv.guide.program.0.'"))
+        if !programs.firstMatch.exists(within: 30) { fail("the guide's programs") }
+        // An airing of the first channel still to start, clear of the channel column: its details offer Watch Channel
+        // and Record (one on now offers Play, and its recording would start at once and leave a file on the server; one
+        // that ended offers no Record). A block past the window's edge can't be asked whether it is hittable.
+        let channelEnd = element("livetv.guide.channel.0").frame.maxX
+        let window = app.windows.firstMatch.frame
+        let inView = Array((0..<16).lazy.map { self.element("livetv.guide.program.0.\($0)") }
+            .filter { $0.exists && $0.frame.minX >= channelEnd - 1 && window.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) && $0.isHittable })
+        let details = element("livetv.details")
+        var later = false
+        for program in inView where !later {
+            activate(program)
+            require("livetv.details", timeout: 10, "the program details")
+            later = element("livetv.details.action.watch").exists(within: 5) && element("livetv.details.action.record").exists(within: 5)
+            if !later {
+                closeSheet("livetv.details.close")
+                _ = details.waitForNonExistence(timeout: 5)
+            }
+        }
+        guard later else { return fail("an airing still to start in view") }
+        let record = require("livetv.details.action.record", timeout: 10, "Record on a later airing")
+        // The sheet's presentation animation.
+        Thread.sleep(forTimeInterval: 1)
+
+        proxy.hold(path: "/LiveTv/Timers/Defaults")
+        activate(record)
+        if proxy.heldPath(within: 10) == nil { fail("Record asked for no recording defaults") }
+        shot("livetv record waiting")
+        XCTAssertEqual(record.value as? String, "Loading…", "Record says it waits for the recording defaults")
+        proxy.release()
+        let save = require("livetv.record.save", timeout: 15, "the Record Options sheet once the defaults are in")
+        // The sheet's presentation animation.
+        Thread.sleep(forTimeInterval: 1)
+
+        proxy.hold(path: "/LiveTv/Timers")
+        proxy.hold(path: "/LiveTv/SeriesTimers")
+        activate(save)
+        if proxy.heldPath(within: 10) == nil { fail("the sheet's Record sent no rule") }
+        shot("livetv record saving")
+        XCTAssertTrue(app.activityIndicators.firstMatch.exists, "the sheet's Record shows a spinner while the rule saves")
+        proxy.release()
+        XCTAssertTrue(save.waitForNonExistence(timeout: 15), "the sheet closes once the rule is saved")
+        shot("livetv record saved")
+        #endif
+    }
+
+    /// The guide whose airings couldn't load (`--dev-fail-live-tv guide`: its first request fails as an unreachable
+    /// server) says so with Retry in the grid's place; Retry loads the guide.
+    func testGuideFailureOffersRetry() {
+        launchDev(arguments: ["--dev-server", Self.server, "--dev-open", "live_tv", "--dev-fail-live-tv", "guide"])
+        // The error is the guide's only content on iPhone and iPad, where it takes the guide's identifier.
+        require("state.retry", timeout: 90, "the guide's error with Retry")
+        XCTAssertTrue(element("livetv.guide").staticTexts[Self.unreachable].exists, "the guide says the server is unreachable")
+        XCTAssertFalse(element("livetv.guide.channel.0").exists, "no grid beside the error")
+        shot("livetv guide error")
+        pressRetry()
+        require("livetv.guide.channel.0", timeout: 60, "the guide's channels after Retry")
+        XCTAssertFalse(element("state.retry").exists, "the error gone with the guide")
+        Thread.sleep(forTimeInterval: 3)
+        shot("livetv guide after retry")
+    }
+
+    /// A show's schedule that couldn't load (`--dev-fail-live-tv schedule`) says so with Retry, not that nothing airs;
+    /// Retry loads the airings.
+    func testShowScheduleFailureOffersRetry() throws {
+        let show = try JellyfinApi(server: Self.server).seriesAiringNow()
+        launchDev(arguments: ["--dev-server", Self.server, "--dev-open", "live_tv", "--dev-open-show-schedule", show, "--dev-fail-live-tv", "schedule"])
+        require("state.retry", timeout: 90, "the schedule's error with Retry")
+        XCTAssertTrue(element("livetv.schedule").staticTexts[Self.unreachable].exists, "the schedule says the server is unreachable")
+        XCTAssertFalse(element("livetv.schedule.empty").exists, "not the empty state")
+        shot("livetv schedule error")
+        pressRetry()
+        require("livetv.schedule.row.0", timeout: 60, "the schedule's airings after Retry")
+        XCTAssertFalse(element("state.retry").exists, "the error gone with the airings")
+        shot("livetv schedule after retry")
+    }
+
+    /// The failure `--dev-fail-live-tv` causes, as the app words it.
+    private static let unreachable = "Unable to connect to media server"
+
+    /// Presses the error state's Retry: on Apple TV with the remote, once focus is on it.
+    private func pressRetry() {
+        let retry = element("state.retry")
+        #if os(tvOS)
+        if !waitUntil(5, { hasFocus(retry) }) { XCUIRemote.shared.press(.down) }
+        if !waitUntil(5, { hasFocus(retry) }) { fail("Retry takes no focus") }
+        XCUIRemote.shared.press(.select)
+        #elseif os(macOS)
+        retry.click()
+        #else
+        retry.tap()
+        #endif
+    }
+
     /// A show's schedule (`--dev-open-show-schedule`, a series on now): its title and airings, Record show reached and
     /// its sheet cancelled, a later airing's details, the airing on now tuned into the player, then Back to Live TV.
     func testShowSchedule() throws {
@@ -874,6 +989,16 @@ private struct JellyfinApi: Sendable {
         return Set(items.compactMap { $0["Name"] as? String })
     }
 
+    /// The ids of the account's one-off recordings.
+    func timers() throws -> [String] {
+        let items = try call("GET", "/LiveTv/Timers")?["Items"] as? [[String: Any]] ?? []
+        return items.compactMap { $0["Id"] as? String }
+    }
+
+    func deleteTimer(_ id: String) throws {
+        _ = try call("DELETE", "/LiveTv/Timers/\(id)")
+    }
+
     func seriesTimers() throws -> [SeriesTimer] {
         let items = try call("GET", "/LiveTv/SeriesTimers")?["Items"] as? [[String: Any]] ?? []
         return items.compactMap { item in
@@ -890,47 +1015,10 @@ private struct JellyfinApi: Sendable {
         try Self.call(url, token, method, path, body: nil)
     }
 
-    private static let deviceId = "plezy-ui-tests-\(UUID().uuidString)"
+    private static let client = MediaBrowserTestAccount.makeClient()
 
     /// One request, waited for: the tests' steps are synchronous.
     private static func call(_ url: String, _ token: String?, _ method: String, _ path: String, body: [String: String]?) throws -> [String: Any]? {
-        guard let endpoint = URL(string: url + path) else { throw Failure(description: "bad url \(url + path)") }
-        var request = URLRequest(url: endpoint)
-        request.httpMethod = method
-        // A device of its own: the server ends a device's older session as it signs in again, and runs on other
-        // devices sign in at the same time.
-        var auth = #"MediaBrowser Client="PlezyUITests", Device="PlezyUITests", DeviceId="\#(deviceId)", Version="1""#
-        if let token { auth += #", Token="\#(token)""# }
-        request.setValue(auth, forHTTPHeaderField: "Authorization")
-        if let body {
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        }
-        let reply = Reply()
-        URLSession.shared.dataTask(with: request) { data, response, error in
-            reply.finish(data, response, error)
-        }.resume()
-        reply.done.wait()
-        if let error = reply.error { throw error }
-        let data = reply.data ?? Data()
-        let response = reply.response
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(status) else { throw Failure(description: "\(method) \(path): \(status)") }
-        return data.isEmpty ? nil : try JSONSerialization.jsonObject(with: data) as? [String: Any]
-    }
-}
-
-/// A request's reply, handed from URLSession's queue to the test waiting on `done`.
-private final class Reply: @unchecked Sendable {
-    let done = DispatchSemaphore(value: 0)
-    private(set) var data: Data?
-    private(set) var response: URLResponse?
-    private(set) var error: Error?
-
-    func finish(_ data: Data?, _ response: URLResponse?, _ error: Error?) {
-        self.data = data
-        self.response = response
-        self.error = error
-        done.signal()
+        try MediaBrowserTestAccount.call(method, url + path, client: client, token: token, body: body)
     }
 }

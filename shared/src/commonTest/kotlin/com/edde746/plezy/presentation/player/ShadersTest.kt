@@ -3,11 +3,11 @@ package com.edde746.plezy.presentation.player
 import com.edde746.plezy.input.InputKey
 import com.edde746.plezy.input.PlayerCommand
 import com.edde746.plezy.input.PlayerMenu
-import com.edde746.plezy.playback.CustomShader
-import com.edde746.plezy.playback.DynamicRange
-import com.edde746.plezy.playback.ShaderFile
-import com.edde746.plezy.playback.ShaderRenderer
-import com.edde746.plezy.playback.VideoInfo
+import dev.edde746.mpv.engine.CustomShader
+import dev.edde746.mpv.engine.DynamicRange
+import dev.edde746.mpv.engine.ShaderFile
+import dev.edde746.mpv.engine.ShaderRenderer
+import dev.edde746.mpv.engine.VideoInfo
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -160,9 +160,19 @@ class ShadersTest {
     }
 
     @Test
+    fun aHookFileImportsAsAShaderNamedAfterIt() = playerTest(shaderFiles = FakeShaderFiles(), importsShaders = true) {
+        playing()
+        dispatch(PlayerCommand.ImportShader("C:\\mpv\\shaders\\nnedi3-nns32-win8x4.HOOK", "//!HOOK LUMA"))
+        assertEquals(listOf(listOf("/custom/shader-1.glsl")), engine.shaders)
+        assertEquals("nnedi3-nns32-win8x4", assertNotNull(shaders()).choices.last().label)
+        assertEquals("Shader imported", state.osd)
+    }
+
+    @Test
     fun aFileThatIsntGlslIsntImported() = shaderTest {
         dispatch(PlayerCommand.ImportShader("notes.txt", "hello"))
         dispatch(PlayerCommand.ImportShader(".glsl", "hello"))
+        dispatch(PlayerCommand.ImportShader(".hook", "hello"))
         assertEquals(emptyList(), harnessImports())
         assertEquals("Couldn't import the shader", state.osd)
         assertEquals(emptyList(), engine.shaders)
@@ -211,17 +221,15 @@ class ShadersTest {
         }
 
     @Test
-    fun linuxsRendererHasNoNvScalerNorArtCnnNorImportsAndAStoredNvScalerIsOff() =
-        playerTest(picture = PictureChoices(shaderPreset = "nvscaler"), shaderFiles = FakeShaderFiles(ShaderRenderer.OPENGL), importsShaders = true) {
+    fun linuxsRendererHasNoNvScalerNorArtCnnAndAStoredNvScalerIsOff() =
+        playerTest(picture = PictureChoices(shaderPreset = "nvscaler"), shaderFiles = FakeShaderFiles(ShaderRenderer.OPENGL_ES), importsShaders = true) {
             playing()
             assertEquals("Off", shaders()?.value)
             assertEquals(emptyList(), engine.shaders)
             assertTrue(shaders()?.choices?.none { it.label.startsWith("NVScaler") || it.label.startsWith("ArtCNN") } == true)
-            assertNull(shaders()?.importLabel)
+            assertNotNull(shaders()?.importLabel, "imported shaders run on every renderer")
             press(InputKey.G)
             assertEquals("Shaders: Anime4K Fast A", state.osd)
-            dispatch(PlayerCommand.ImportShader("sharpen.glsl", "//!HOOK MAIN"))
-            assertEquals(emptyList(), harnessImports())
         }
 
     private fun PlayerHarness.harnessImports(): List<String> = assertNotNull(shaderFiles).imported

@@ -37,12 +37,12 @@ import com.edde746.plezy.app.SystemInputs
 import com.edde746.plezy.data.DatabaseFactory
 import com.edde746.plezy.data.settings.DeviceSettings
 import com.edde746.plezy.model.FormFactor
-import com.edde746.plezy.music.engine.AudioPlayer
-import com.edde746.plezy.playback.PlayerEngine
 import com.edde746.plezy.presentation.player.PlayerConfig
 import com.edde746.plezy.presentation.settings.DeviceFeatures
 import com.edde746.plezy.ui.TestMain
 import com.edde746.plezy.ui.components.PlezyButton
+import dev.edde746.mpv.engine.AudioPlayer
+import dev.edde746.mpv.engine.PlayerEngine
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -131,7 +131,7 @@ class LaunchFocusTest {
         onNode(button(title)).captureToImage().toAwtImage().let { it.getRGB(0, 0, it.width, it.height, null, 0, it.width) }
 
     /** The platform as far as the app's frame reaches it: its form factor. [CarScaleTest] frames the app in it too. */
-    internal class TestPlatform(override val formFactor: FormFactor) : PlezyPlatform {
+    internal open class TestPlatform(override val formFactor: FormFactor) : PlezyPlatform {
         override val appleTv = false
         override val playerConfig: PlayerConfig get() = error("the test plays nothing")
         override val device: DeviceIdentity get() = error("the test names no device")

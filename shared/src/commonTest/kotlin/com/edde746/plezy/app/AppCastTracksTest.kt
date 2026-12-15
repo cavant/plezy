@@ -10,7 +10,6 @@ import com.edde746.plezy.model.BackendKind
 import com.edde746.plezy.model.MediaItem
 import com.edde746.plezy.model.MediaKind
 import com.edde746.plezy.model.ServerId
-import com.edde746.plezy.playback.TrackKind
 import com.edde746.plezy.playback.session.PlayRequest
 import com.edde746.plezy.playback.session.track
 import com.edde746.plezy.presentation.navigation.Route
@@ -19,6 +18,7 @@ import com.edde746.plezy.profiles.ProfileConnection
 import com.edde746.plezy.profiles.ProfileConnectionRegistry
 import com.edde746.plezy.profiles.ProfileIdentity
 import com.edde746.plezy.secrets.MemorySecretStore
+import dev.edde746.mpv.engine.TrackKind
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -35,10 +35,10 @@ class AppCastTracksTest {
             when {
                 request.path == "/Users/user-1" || request.path == "/Users/Me" -> FakeResponse(200, USER)
                 request.path == "/DisplayPreferences/usersettings" -> FakeResponse(200, """{"CustomPrefs":{}}""")
-                request.path == "/Users/user-1/Views" ->
+                request.path == "/UserViews" ->
                     FakeResponse(200, """{"Items":[{"Id":"lib-movies","Name":"Movies","CollectionType":"movies","Type":"CollectionFolder"}]}""")
                 request.path == "/System/Info/Public" -> FakeResponse(200, """{"Id":"machine-1","ServerName":"Jellyfin","Version":"10.11.0"}""")
-                request.path == "/Users/user-1/Items/movie-1" -> FakeResponse(200, MOVIE)
+                request.path == "/Items/movie-1" -> FakeResponse(200, MOVIE)
                 request.path == "/Items/movie-1/PlaybackInfo" -> FakeResponse(200, """{"PlaySessionId":"play-1","MediaSources":$SOURCES}""")
                 request.path.startsWith("/Sessions/Playing") -> FakeResponse(204, "")
                 else -> FakeResponse(404)

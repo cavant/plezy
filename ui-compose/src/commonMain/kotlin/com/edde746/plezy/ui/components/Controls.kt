@@ -1,5 +1,8 @@
 package com.edde746.plezy.ui.components
 
+import dev.edde746.focus.HitTarget
+import dev.edde746.focus.rememberHitTarget
+import dev.edde746.focus.overlayOpener
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.combinedClickable
@@ -59,6 +62,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -73,9 +77,9 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.edde746.plezy.ui.focus.focusGrowth
-import com.edde746.plezy.ui.focus.focusInset
-import com.edde746.plezy.ui.focus.isFocusVisible
+import dev.edde746.focus.focusGrowth
+import dev.edde746.focus.focusInset
+import dev.edde746.focus.isFocusVisible
 import com.edde746.plezy.ui.icons.PlezyIcons
 import com.edde746.plezy.ui.probe.layoutProbe
 import com.edde746.plezy.ui.theme.LocalPlezyDimens
@@ -496,7 +500,8 @@ internal fun IconButtonStyle.colors(): Pair<Color, Color> = when (this) {
  * to override), with [contentDescription] for screen readers. Focus turns it the primary fill (and on TV grows it), as
  * every control; with [focusInset] (a round button in a row of chips, as tall as they are) it keeps its size and marks
  * focus with a ring inside its edge, as the chips do. On a touch screen it takes taps in a square of at least 48 dp
- * ([PlezySurface]'s `hitTarget`).
+ * ([PlezySurface]'s `hitTarget`). [busy]: its work is under way: a spinner in the icon's place, the button kept as it
+ * is (size, description, pressable).
  */
 @Composable
 fun PlezyIconButton(
@@ -511,6 +516,7 @@ fun PlezyIconButton(
     focusInset: Boolean = false,
     drawnFocused: Boolean = false,
     iconSize: Dp = size * 0.5f,
+    busy: Boolean = false,
 ) {
     val (color, content) = style.colors()
     PlezySurface(
@@ -526,7 +532,11 @@ fun PlezyIconButton(
         contentAlignment = Alignment.Center,
         hitTarget = true,
     ) {
-        Icon(icon, contentDescription = contentDescription, Modifier.size(iconSize))
+        if (busy) {
+            CircularProgressIndicator(Modifier.size(iconSize).semantics { this.contentDescription = contentDescription }, color = LocalContentColor.current, strokeWidth = 2.dp)
+        } else {
+            Icon(icon, contentDescription = contentDescription, Modifier.size(iconSize))
+        }
     }
 }
 

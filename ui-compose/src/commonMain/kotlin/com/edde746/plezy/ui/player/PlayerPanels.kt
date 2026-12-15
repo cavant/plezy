@@ -102,7 +102,7 @@ import com.edde746.plezy.strings.T
 import com.edde746.plezy.ui.components.ButtonStyle
 import com.edde746.plezy.ui.components.PlezyButton
 import com.edde746.plezy.ui.components.beyond
-import com.edde746.plezy.ui.focus.isFocusVisible
+import dev.edde746.focus.isFocusVisible
 import com.edde746.plezy.ui.icons.PlezyIcons
 import com.edde746.plezy.ui.probe.layoutProbe
 import com.edde746.plezy.ui.theme.PlezyColors
@@ -653,8 +653,11 @@ private fun UnlockPillContent(label: String, color: Color, modifier: Modifier) {
     }
 }
 
+/** The player's loading spinner: the middle's at [PlayerLoadingSize], or in play/pause at its glyph's size. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-internal fun PlayerLoadingIndicator() {
-    LoadingIndicator(Modifier.size(72.dp), color = PlezyColors.OnVideo)
+internal fun PlayerLoadingIndicator(size: Dp = PlayerLoadingSize, modifier: Modifier = Modifier) {
+    LoadingIndicator(modifier.size(size), color = PlezyColors.OnVideo)
 }
+
+internal val PlayerLoadingSize = 72.dp

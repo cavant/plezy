@@ -10,6 +10,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalViewConfiguration
+import dev.edde746.mpv.engine.TrackKind
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -83,7 +84,6 @@ import androidx.compose.ui.unit.dp
 import com.edde746.plezy.input.PlayerCommand
 import com.edde746.plezy.input.PlayerMenu
 import com.edde746.plezy.model.FormFactor
-import com.edde746.plezy.playback.TrackKind
 import com.edde746.plezy.presentation.player.DelayState
 import com.edde746.plezy.presentation.player.MovableBarButton
 import com.edde746.plezy.presentation.player.OptionChoice
@@ -386,10 +386,14 @@ private fun PlayerMenuContent(
             // Back from More subtitles or the search, focus returns to its entry.
             val from = pages.from
             val backFromPage = from == PlayerMenu.MORE_SUBTITLES || from == PlayerMenu.SUBTITLE_SEARCH
+            // While the server transcodes, its subtitles (the source's) in place of the stream's; no second subtitle.
+            val source = state.sourceSubtitleTracks.isNotEmpty()
             TrackList(
-                state.subtitleTracks,
-                select = { PlayerCommand.SelectTrack(TrackKind.SUBTITLE, it.id) },
-                second = true,
+                if (source) state.sourceSubtitleTracks else state.subtitleTracks,
+                select = { track ->
+                    if (source) PlayerCommand.SelectSourceTrack(TrackKind.SUBTITLE, track.id?.toInt()) else PlayerCommand.SelectTrack(TrackKind.SUBTITLE, track.id)
+                },
+                second = !source,
                 initial,
                 focusSelected = !backFromPage,
                 onCommand,
@@ -598,7 +602,7 @@ private val PlayerOptionId.icon
  * are ours.
  */
 @Composable
-private fun OptionRow(option: PlayerOption, onClick: () -> Unit, modifier: Modifier, chevron: Boolean = true) {
+private fun OptionSurface(onClick: () -> Unit, modifier: Modifier, content: @Composable () -> Unit) {
     PlezySurface(
         onClick = onClick,
         modifier = modifier.fillMaxWidth().heightIn(min = LocalPlezyDimens.current.controlHeight),
@@ -606,7 +610,12 @@ private fun OptionRow(option: PlayerOption, onClick: () -> Unit, modifier: Modif
         color = Color.Transparent,
         contentAlignment = Alignment.CenterStart,
         grows = false,
-    ) {
+    ) { content() }
+}
+
+@Composable
+private fun OptionRow(option: PlayerOption, onClick: () -> Unit, modifier: Modifier, chevron: Boolean = true) {
+    OptionSurface(onClick, modifier) {
         ValueLine(option.id.icon, option.label, chevron) {
             if (option.adjusted) AdjustedMark("player.option.${option.id.probeName}.adjusted")
             val content = LocalContentColor.current
@@ -677,16 +686,7 @@ private fun AdjustedMark(probe: String) {
 /** An action: its icon and label; the whole row does it. */
 @Composable
 private fun OptionAction(icon: ImageVector, label: String, onClick: () -> Unit, modifier: Modifier) {
-    PlezySurface(
-        onClick = onClick,
-        modifier = modifier.fillMaxWidth().heightIn(min = LocalPlezyDimens.current.controlHeight),
-        shape = MaterialTheme.shapes.medium,
-        color = Color.Transparent,
-        contentAlignment = Alignment.CenterStart,
-        grows = false,
-    ) {
-        OptionLine(icon, label, adjustedProbe = null) {}
-    }
+    OptionSurface(onClick, modifier) { OptionLine(icon, label, adjustedProbe = null) {} }
 }
 
 /** A switch: its icon and label, and the switch (marked when [adjustedProbe] is set); the whole row flips it. */
@@ -968,14 +968,7 @@ internal fun Modifier.menuItem(index: Int, focused: Boolean, initial: FocusReque
  */
 @Composable
 internal fun PageEntry(icon: ImageVector?, label: String, value: String, modifier: Modifier, onClick: () -> Unit) {
-    PlezySurface(
-        onClick = onClick,
-        modifier = modifier.fillMaxWidth().heightIn(min = LocalPlezyDimens.current.controlHeight),
-        shape = MaterialTheme.shapes.medium,
-        color = Color.Transparent,
-        contentAlignment = Alignment.CenterStart,
-        grows = false,
-    ) {
+    OptionSurface(onClick, modifier) {
         ValueLine(icon, label, chevron = true) {
             Text(
                 value,

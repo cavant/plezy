@@ -5,12 +5,12 @@ import com.edde746.plezy.input.InputContext
 import com.edde746.plezy.input.PlayerCommand
 import com.edde746.plezy.input.PlayerMenu
 import com.edde746.plezy.model.MediaFileInfo
-import com.edde746.plezy.playback.mpv.MpvLifecycle
 import com.edde746.plezy.playback.session.LiveWindow
 import com.edde746.plezy.playback.session.SessionInfo
 import com.edde746.plezy.presentation.watch.PlayerWatchUi
 import com.edde746.plezy.strings.T
 import com.edde746.plezy.strings.isolate
+import dev.edde746.mpv.engine.MpvLifecycle
 import kotlin.time.DurationUnit
 import kotlin.time.TimeMark
 
@@ -28,6 +28,7 @@ import kotlin.time.TimeMark
  * @param seekable the timeline can scrub and seek: a file whose duration is known, or a live window; [canSeek] where
  *   this device may too.
  * @param scrubbing the viewer scrubs: the timeline shows the preview ([TimelineState.scrub]) in place of the position.
+ * @param scan Apple TV's continuous fast forward or rewind running ([PlayerCommand.Scan]); null when none runs.
  * @param subtitleTracks starts with the "Off" entry; the subtitle's row is [TrackItem.selected], the second subtitle's
  *   [TrackItem.second] ([PlayerCommand.ToggleSecondSubtitle]).
  * @param moreSubtitles the subtitles found for the file but not added to it, by language ([PlayerMenu.MORE_SUBTITLES]):
@@ -61,12 +62,15 @@ import kotlin.time.TimeMark
  *   unpaused, in the window, fullscreen or picture in picture. Not while it is paused, at its end or failed, while the
  *   player is out of sight outside picture in picture (minimized, hidden, the app in the background), nor once the
  *   player closed. Each platform holds one display-sleep assertion while it is true (`PlatformPlayback.keepDisplayAwake`).
- * @param hdrPicture an HDR video goes out as HDR ([com.edde746.plezy.playback.EngineState.outputDynamicRange]; not
+ * @param hdrPicture an HDR video goes out as HDR ([dev.edde746.mpv.engine.EngineState.outputDynamicRange]; not
  *   one tone-mapped to SDR, nor an SDR video in an HDR output, whose white is SDR white): the video behind the controls
  *   can be several times as bright as their white, so what they draw behind themselves goes through [ControlsScrim].
  * @param sourceAudioTracks the server's audio tracks, the tracks sheet's audio column in place of [audioTracks] while
  *   the server transcodes (or the file's audio comes from the server) and the source has more than one; empty
  *   otherwise ([PlayerCommand.SelectSourceTrack]).
+ * @param sourceSubtitleTracks the server's subtitles, starting with the "Off" entry: the subtitle menu's rows in place of
+ *   [subtitleTracks] while the server transcodes (or the stream is live) and offers any; a pick reopens the video with
+ *   it ([PlayerCommand.SelectSourceTrack]). Empty otherwise.
  * @param versions the version and quality sheet ([PlayerMenu.VERSIONS]); null when there is nothing to choose (one
  *   version and no transcoding, live, a download).
  * @param chapters the chapter sheet's and the content strip's chapters, with their thumbnails; empty without chapters.
@@ -99,6 +103,8 @@ import kotlin.time.TimeMark
  *   menu is open.
  * @param seekSeconds the small seek step in whole seconds (the Small Skip Duration setting): the seek buttons' step,
  *   icon and label, and the system media controls' skip interval.
+ * @param assistiveTechnology an assistive technology that moves through the controls one at a time runs
+ *   ([PlayerStore.onAssistiveTechnologyChanged]): the controls stay up, so the video offers no way to show or hide them.
  */
 data class PlayerUiState(
     val title: String,
@@ -111,6 +117,7 @@ data class PlayerUiState(
     val mode: PlaybackMode,
     val seekable: Boolean,
     val scrubbing: Boolean,
+    val scan: ScanRate? = null,
     val menu: PlayerMenu?,
     val audioTracks: List<TrackItem>,
     val subtitleTracks: List<TrackItem>,
@@ -137,6 +144,7 @@ data class PlayerUiState(
     val keepAwake: Boolean,
     val hdrPicture: Boolean = false,
     val sourceAudioTracks: List<TrackItem> = emptyList(),
+    val sourceSubtitleTracks: List<TrackItem> = emptyList(),
     val versions: VersionsMenu? = null,
     val chapters: List<ChapterItem> = emptyList(),
     val previousChapterTitle: String? = null,
@@ -158,6 +166,7 @@ data class PlayerUiState(
     val playbackInfo: PlaybackInfoState? = null,
     val playPauseFocus: Int = 0,
     val seekSeconds: Int = 10,
+    val assistiveTechnology: Boolean = false,
 ) {
     /** The option whose page [menu] is, if it is one: of the options, the audio settings or the fit. */
     val openOption: PlayerOption?
@@ -208,8 +217,8 @@ data class PlayerUiState(
      */
     val selectedEntry: Int
         get() = when (menu) {
-            PlayerMenu.AUDIO -> audioTracks.indexOfFirst { it.selected }
-            PlayerMenu.SUBTITLES -> subtitleTracks.indexOfFirst { it.selected }
+            PlayerMenu.AUDIO -> sourceAudioTracks.ifEmpty { audioTracks }.indexOfFirst { it.selected }
+            PlayerMenu.SUBTITLES -> sourceSubtitleTracks.ifEmpty { subtitleTracks }.indexOfFirst { it.selected }
             PlayerMenu.SUBTITLE_LANGUAGE -> subtitleLanguage?.subtitles?.indexOfFirst { it.selected } ?: 0
             else -> openOption?.choices?.indexOfFirst { it.selected } ?: 0
         }.coerceAtLeast(0)
@@ -235,8 +244,9 @@ data class PlayerUiState(
     /** The audio menu's button shows: the video has an audio track. */
     val showsAudioMenu: Boolean get() = audioTracks.isNotEmpty() || sourceAudioTracks.isNotEmpty()
 
-    /** The subtitle menu's button shows: there is a track besides Off, or a subtitle to add or search for. */
-    val showsSubtitleMenu: Boolean get() = subtitleTracks.size > 1 || moreSubtitles.isNotEmpty() || subtitleSearch != null
+    /** The subtitle menu's button shows: there is a track besides Off, the server's subtitles, or one to add or search for. */
+    val showsSubtitleMenu: Boolean
+        get() = subtitleTracks.size > 1 || sourceSubtitleTracks.isNotEmpty() || moreSubtitles.isNotEmpty() || subtitleSearch != null
 
     /**
      * The controls show more than the title and Back (where the platform's controls have them): the transport, the
@@ -327,6 +337,12 @@ enum class OsdIcon { FAST_FORWARD, SLOW_MOTION, VOLUME_UP, VOLUME_DOWN, VOLUME_O
 
 /** The middle play/pause flash: the glyph of what happened ([paused]: the pause glyph); [serial] tells two flashes apart. */
 data class TransportFlash(val paused: Boolean, val serial: Int)
+
+/**
+ * A running scan's direction ([forward] or back) and the label the system player shows beside its arrow: none at the
+ * first rate, then "2", "3" and "4" ([RateScan.label]).
+ */
+data class ScanRate(val forward: Boolean, val label: String?)
 
 /**
  * The seek badge: [forward] or back, [label] the seconds summed in that direction ("30"), on the side it went; [serial]
@@ -496,6 +512,7 @@ class PlayheadMotion internal constructor(val speed: Double, private val since: 
  *   for a hover, which starts none.
  * @param chapter the title of the chapter at the preview, when the video has named chapters.
  * @param frame the preview's thumbnail (the server's BIF or trickplay frames), or null without one.
+ * @param offsetShown false within a second of the scrub's start: [offset] (`+0:00`) keeps its place unseen.
  */
 data class ScrubState(
     val seconds: Double,
@@ -504,6 +521,7 @@ data class ScrubState(
     val offset: String,
     val chapter: String?,
     val frame: ScrubFrame? = null,
+    val offsetShown: Boolean = true,
 )
 
 /**
@@ -640,7 +658,7 @@ enum class InfoSectionId { STREAM, VIDEO, COLOR, HDR, AUDIO, SUBTITLES, PERFORMA
 data class InfoSection(val id: InfoSectionId, val title: String, val rows: List<InfoRow>)
 
 /**
- * One line of the playback info: the label ("Bitrate") and its value ("38.6 Mb/s"). A [freeText] value (a file's name, a
+ * One line of the playback info: the label ("Bitrate") and its value ("38.6 Mbps"). A [freeText] value (a file's name, a
  * track's title, the audio output's device) may end in "…" where it doesn't fit; any other value is data (a bitrate, a
  * codec, a resolution, a size, a timing, a count), shown whole or not at all.
  */

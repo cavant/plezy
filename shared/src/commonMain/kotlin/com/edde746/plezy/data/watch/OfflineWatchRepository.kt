@@ -22,8 +22,8 @@ import com.edde746.plezy.servers.OfflineWatchRevision
 class OfflineWatchRepository internal constructor(private val db: Db) : OfflineWatchQueue {
     /**
      * Queues playback progress of the item, merged into the progress action already queued for it in the same profile
-     * and client scope. [shouldMarkWatched]: the caller's decision that [viewOffsetMs] crossed the server's watched
-     * threshold ([com.edde746.plezy.model.isWatchedProgress]).
+     * and client scope. [shouldMarkWatched]: the caller's decision that the server counts [viewOffsetMs] as watched
+     * ([com.edde746.plezy.model.WatchedRule]).
      *
      * A merge keeps the row and moves its revision past the previous one even within one clock millisecond; its retry
      * history goes, being the failed revision's.
@@ -94,6 +94,16 @@ class OfflineWatchRepository internal constructor(private val db: Db) : OfflineW
     }
 
     /**
+     * Drops every queued action of the item in the profile and client scope: a mark the server acknowledged directly is
+     * newer than all of them, and replaying one would undo it.
+     */
+    override suspend fun deleteActions(profileId: String?, serverId: ServerId, clientScopeId: String?, itemId: String): Int = db.write {
+        val stale = itemActions(buildGlobalKey(serverId, itemId), profileId, clientScopeId).map { it.id }
+        if (stale.isNotEmpty()) q.offlineWatchQueries.deleteByIds(stale)
+        stale.size
+    }
+
+    /**
      * The actions of each of [globalKeys] that has any, newest revision first (then the later row), only [profileId]'s
      * when given. A key in [clientScopeIdsByGlobalKey] keeps only the actions made in its scope there (an empty scope
      * is the same as none).
@@ -121,15 +131,6 @@ class OfflineWatchRepository internal constructor(private val db: Db) : OfflineW
     /** [profileId]'s queued actions, oldest first: replay order. */
     override suspend fun pendingActions(profileId: String): List<OfflineWatchAction> =
         db.read { offlineWatchQueries.selectPendingForProfile(profileId).executeAsList() }.map { it.toModel() }
-
-    /** How many actions are queued and tried fewer than [maxSyncAttempts] times, or only [profileId]'s. */
-    override suspend fun pendingCount(profileId: String?, maxSyncAttempts: Int): Int = db.read {
-        if (profileId == null) {
-            offlineWatchQueries.countPending(maxSyncAttempts.toLong())
-        } else {
-            offlineWatchQueries.countPendingForProfile(profileId, maxSyncAttempts.toLong())
-        }.executeAsOne().toInt()
-    }
 
     /** Deletes the action if it still has [revision]; returns whether it did. */
     override suspend fun deleteIfUnchanged(rowId: Long, revision: Long): Boolean = db.write {

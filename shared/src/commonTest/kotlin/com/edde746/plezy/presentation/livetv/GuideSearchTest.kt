@@ -62,7 +62,7 @@ class GuideSearchTest {
             listOf(client),
         )
         val tabs = FakeTabs(backgroundScope)
-        val store = LiveTvStore(servers, tabs.guide, tabs.whatsOn, tabs.recordings, false, backgroundScope, use24HourClock = true, now = { now })
+        val store = LiveTvStore(servers, tabs.guide, tabs.whatsOn, tabs.recordings, false, { emptyList() }, {}, backgroundScope, use24HourClock = true, now = { now })
         runCurrent()
         store.perform(LiveTvAction.SEARCH)
         runCurrent()
@@ -129,6 +129,20 @@ class GuideSearchTest {
         harness.store.setSearchQuery("ended")
         assertEquals(emptyList(), harness.search.programs)
         assertEquals(T.liveTv.searchNoResults("ended"), harness.search.noResults)
+    }
+
+    @Test
+    fun aProgramQueryIgnoresCaseAndAccents() = runTest {
+        val harness = open()
+        val accented = LiveTvProgram(ratingKey = "program-accent", title = "Pokémon Reisen", beginsAt = nowSeconds + 3600, endsAt = nowSeconds + 2 * 3600,
+            channelIdentifier = "station-beta", serverId = "server-a")
+        harness.schedule.complete(listOf(accented))
+        runCurrent()
+
+        harness.store.setSearchQuery("pokemon")
+        assertEquals(listOf("program-accent"), harness.search.programs.map { it.program.ratingKey })
+        harness.store.setSearchQuery("POKÉMON R")
+        assertEquals(listOf("program-accent"), harness.search.programs.map { it.program.ratingKey })
     }
 
     @Test

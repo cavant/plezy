@@ -17,8 +17,17 @@ open class StubMusicPlayback : MusicPlayback {
     override val volumePreview: StateFlow<Double> = MutableStateFlow(100.0)
 
     private var intent = 0
-    override fun beginPlayIntent(): Int = ++intent
+    override fun beginPlayIntent(pending: MusicPendingPlay?): Int {
+        state.value = state.value.copy(pending = pending)
+        return ++intent
+    }
+
     override fun isPlayIntentCurrent(intent: Int): Boolean = intent == this.intent
+
+    override fun endPlayIntent(intent: Int) {
+        if (isPlayIntentCurrent(intent)) state.value = state.value.copy(pending = null)
+    }
+
     override val queueSessionRevision: Int get() = 0
 
     /** Each [playFromList]: the track ids, the start track's id and the context. */
@@ -26,7 +35,7 @@ open class StubMusicPlayback : MusicPlayback {
 
     override suspend fun playFromList(
         tracks: List<MediaItem>,
-        startTrack: MediaItem?,
+        startIndex: Int?,
         playContext: MusicPlayContext,
         shuffle: Boolean,
         initialPosition: Duration?,
@@ -34,8 +43,8 @@ open class StubMusicPlayback : MusicPlayback {
     ) {
         beginPlayIntent()
         if (tracks.isEmpty()) return
-        played += Triple(tracks.map { it.id }, startTrack?.id, playContext)
-        state.value = MusicState(status = MusicPlaybackStatus.PLAYING, currentTrack = startTrack ?: tracks.first(), queue = tracks)
+        played += Triple(tracks.map { it.id }, startIndex?.let { tracks[it].id }, playContext)
+        state.value = MusicState(status = MusicPlaybackStatus.PLAYING, currentTrack = tracks[startIndex ?: 0], queue = tracks)
     }
 
     override suspend fun playInstantMix(seed: MediaItem): InstantMixOutcome = InstantMixOutcome.STARTED

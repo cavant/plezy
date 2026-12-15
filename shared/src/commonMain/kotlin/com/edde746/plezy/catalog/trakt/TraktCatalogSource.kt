@@ -22,7 +22,7 @@ import com.edde746.plezy.model.CountryCodes
 import com.edde746.plezy.model.ExternalIds
 import com.edde746.plezy.model.MediaKind
 import com.edde746.plezy.strings.T
-import com.edde746.plezy.trackers.trakt.TraktApi
+import dev.edde746.trackers.TrackerApiClient
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -34,7 +34,7 @@ import kotlinx.serialization.json.buildJsonObject
  * search and title detail. Requests go out as the account behind [api], whose session the tracker owns.
  * Watchlist membership matches on every id form, namespaced by kind.
  */
-class TraktCatalogSource internal constructor(api: TraktApi) : CatalogWatchlistMachinery() {
+class TraktCatalogSource internal constructor(api: TrackerApiClient) : CatalogWatchlistMachinery() {
     private val client = TraktCatalogClient(api)
 
     override val id: CatalogSourceId get() = CatalogSourceId.TRAKT
@@ -266,7 +266,7 @@ class TraktCatalogSource internal constructor(api: TraktApi) : CatalogWatchlistM
             val characters = entry.characters.orEmpty().filter { it.isNotEmpty() }.joinToString(", ")
             val parts = listOfNotNull(
                 characters.takeIf { it.isNotEmpty() },
-                entry.episodeCount?.let { T.explore.badge.episodesShort(it.toString()) },
+                entry.episodeCount?.let(T.explore.badge::episodesShort),
             )
             return parts.joinToString(" · ").ifEmpty { null }
         }

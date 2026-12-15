@@ -16,12 +16,37 @@ final class PlayerSheetsTests: PlezyUITestCase {
         trackMenu("player.audio", "audio", sync: "Audio Sync")
         trackMenu("player.subtitles", "subtitles", sync: "Subtitle Sync")
         subtitleSearch()
+        #if os(iOS)
+        optionsKeepsItsOwnFrame()
+        #endif
         options()
         #if os(tvOS)
         panel()
         #else
         listSheet("player.chapters", sheet: "player.chapters.sheet", "chapters")
         queueSheet(picks: false)
+        #endif
+    }
+
+    /// While the server transcodes (the lowest quality), the subtitle menu lists the server's subtitles, and a pick of
+    /// one reopens the video with it: the subtitle button then shows it. `PLEZY_PLAY` an item with a Spanish subtitle
+    /// among several (Codec Many Tracks).
+    func testTranscodeListsTheServersSubtitles() throws {
+        #if os(tvOS)
+        throw XCTSkip("the iPhone, iPad and Mac menus")
+        #else
+        try openPlayer(settings: ["default_quality_preset=p240_320"])
+        let listed = Int(state("sourceSubtitles")) ?? 0
+        if listed < 3 { fail("the transcode's subtitle menu lists \(listed) of the server's subtitles (Off counted): \(stateReading)") }
+        activate("player.subtitles")
+        shotOfMenu("transcode subtitles")
+        pick(entry("Spanish", "the transcode's subtitle menu lists the server's Spanish subtitle"))
+        let shown = { (self.element("player.subtitles").value as? String) ?? "" }
+        if !waitUntil(60, every: 2, { self.raiseControls(); return shown().hasPrefix("Spanish") }) {
+            fail("the subtitle button shows '\(shown())' after picking Spanish")
+        }
+        activate("player.subtitles")
+        shotOfMenu("transcode subtitles after the pick")
         #endif
     }
 
@@ -124,6 +149,59 @@ final class PlayerSheetsTests: PlezyUITestCase {
         queueSheet(picks: true)
     }
 
+    #if os(iOS)
+    /// On a slow server a quality pick shows the player loading at once, and a second pick made while the first switch
+    /// still resolves replaces it: once the new stream is up, the second is the quality checked. Runs with
+    /// `PLEZY_SLOW_SERVER` set, `PLEZY_SERVER` through a proxy that holds each request a few seconds and `PLEZY_PLAY` an
+    /// item whose menu offers 240p and 320p (Codec Remux); skipped otherwise, since on a fast server the first switch is
+    /// over before the second pick.
+    func testAQualityPickedWhileAnotherResolvesReplacesIt() throws {
+        guard ProcessInfo.processInfo.environment["PLEZY_SLOW_SERVER"] != nil else {
+            throw XCTSkip("PLEZY_SLOW_SERVER: a server slow enough to pick during a switch")
+        }
+        try openPlayer()
+        pickQuality("240p 0.3 Mbps")
+        require("player.loading", timeout: 2, "the switch shows the player loading at once")
+        shot("first pick loading")
+        // The timeline is away while the player loads: the options button alone is waited for.
+        if !element("player.more").exists(within: 1) { element("player.video").tap() }
+        pickQuality("320p 0.7 Mbps")
+        shot("second pick loading")
+        if !element("player.loading").waitForNonExistence(timeout: 90) { return fail("the switch never ended") }
+        optionsKeepsItsOwnFrame()
+        openOptions()
+        open(entry("Version & Quality", "the options menu holds Version & Quality"))
+        let picked = entry("320p 0.7 Mbps", "the quality picked last")
+        shotOfMenu("quality after both picks")
+        XCTAssertTrue(picked.isSelected, "the quality picked last is checked")
+        dismissMenu()
+    }
+
+    private func pickQuality(_ label: String) {
+        if element(transport).exists { raiseControls() }
+        openOptions()
+        open(entry("Version & Quality", "the options menu holds Version & Quality"))
+        pick(entry(label, "Version & Quality offers \(label)"))
+    }
+
+    /// Taps the options button.
+    private func openOptions() {
+        let more = element("player.more")
+        guard more.exists(within: 3) else { return fail("no options button") }
+        more.tap()
+    }
+
+    /// The options button's accessibility frame is its own square after the chapters button, not the top bar's row of
+    /// menu buttons it was made before.
+    private func optionsKeepsItsOwnFrame() {
+        raiseControls()
+        let more = element("player.more"), chapters = element("player.chapters")
+        guard more.exists(within: 3), chapters.exists(within: 3) else { return fail("no options or chapters button") }
+        XCTAssertEqual(more.frame.width, more.frame.height, accuracy: 1, "the options button's frame \(more.frame) is a square")
+        XCTAssertGreaterThanOrEqual(more.frame.minX, chapters.frame.maxX - 1, "the options button's frame \(more.frame) follows the chapters button's \(chapters.frame)")
+    }
+    #endif
+
     /// A queue longer than its sheet (the Movies library shuffled, `PLEZY_DEV_SERVER`'s), twelve Nexts in: the queue
     /// sheet opens scrolled so the entry playing shows whole under the sheet's header (`requireCurrentRowInView`), not
     /// half under it.
@@ -176,6 +254,25 @@ final class PlayerSheetsTests: PlezyUITestCase {
         #endif
     }
     #endif
+
+    /// The sleep timer's page in German (run with `LANGUAGE=de`): 60 minutes picked, the page shows the banner's time
+    /// left and its extension in German units.
+    func testSleepTimerBannerInGerman() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let server = env["PLEZY_SERVER"], let play = env["PLEZY_PLAY"]?.removingPercentEncoding else {
+            throw XCTSkip("PLEZY_SERVER and PLEZY_PLAY name the server and the item to play")
+        }
+        // openPlayer's checks read the English play/pause label: this test opens the player itself.
+        launchDev(languages: ["de"], arguments: ["--dev-server", server, "--dev-play", play])
+        require("player.video", timeout: 90, "the player opening on \(play)")
+        sleep(5)
+        raiseControls()
+        pickOption(label: "Sleep-Timer", id: "player.option.sleepTimer", choice: "60 Minuten")
+        if !waitUntil(5, { self.state("sleep") != "none" }) { return fail("picking 60 Minuten starts no sleep timer: \(stateReading)") }
+        openOption(label: "Sleep-Timer", id: "player.option.sleepTimer")
+        shotOfMenu("sleep timer active de")
+        dismissMenu()
+    }
 
     /// The sleep timer (fast timers: a minute lasts 6 s): 5 minutes picked from the options' Sleep timer says so in a
     /// message and starts the timer; the page then shows the banner ("Playback will pause in …") with its extension,
@@ -556,12 +653,12 @@ final class PlayerSheetsTests: PlezyUITestCase {
         playPauseToggles("once the controls went down")
     }
 
-    /// Once the controls went down by themselves, the remote brings them back, time after time: Up and Down (the video
-    /// playing on), Select, which pauses it too, and Up again after Play/Pause played on and paused and played with
-    /// the controls down.
+    /// Once the controls went down by themselves, the remote brings them back, time after time: Up (the video playing
+    /// on), Select, which pauses it too, and Up again after Play/Pause played on and paused and played with the controls
+    /// down.
     func testRemoteBringsTheControlsBackAfterTheyHide() throws {
         try openPlaying()
-        let presses: [(XCUIRemote.Button, String)] = [(.up, "Up"), (.up, "Up"), (.up, "Up"), (.down, "Down"), (.select, "Select")]
+        let presses: [(XCUIRemote.Button, String)] = [(.up, "Up"), (.up, "Up"), (.up, "Up"), (.select, "Select")]
         for (cycle, (button, name)) in presses.enumerated() {
             if !waitUntil(20, { self.state("controls") == "false" }) {
                 return fail("cycle \(cycle): the controls never went down: \(stateReading)")
@@ -583,6 +680,66 @@ final class PlayerSheetsTests: PlezyUITestCase {
         if !waitUntil(3, { self.state("controls") == "true" }) {
             fail("Up after Play/Pause and the controls going down doesn't bring them back: \(stateReading)")
         }
+    }
+
+    /// Left and right on the remote skip back and forward by the seek step (10 s), as the system player's clicks do:
+    /// paused with the controls down (the video has the remote) and with them up (the timeline has it), one step per
+    /// press, never to a chapter's start (`PLEZY_PLAY` is an episode with chapters at 15 s and 75 s, played from its
+    /// start); held, left goes back much further than a press, until it is let go.
+    func testRemoteLeftAndRightSkipTheSeekStepAndHeldScan() throws {
+        try openPlaying()
+        XCUIRemote.shared.press(.playPause)
+        if !enginePlays(false) { return fail("Play/Pause doesn't pause: \(stateReading)") }
+        XCUIRemote.shared.press(.menu)
+        if !waitUntil(3, { self.state("controls") == "false" }) { return fail("Back doesn't take the controls down: \(stateReading)") }
+        guard let start = enginePosition(), start < 10 else { return fail("the paused video stands past 10 s: \(stateReading)") }
+        let steps: [(XCUIRemote.Button, Double, String)] = [
+            (.right, 10, "Right"), (.right, 20, "Right again"), (.right, 30, "Right a third time"), (.left, 20, "Left"),
+        ]
+        for (button, offset, name) in steps {
+            XCUIRemote.shared.press(button)
+            if !waitUntil(4, { abs((self.enginePosition() ?? -100) - (start + offset)) < 1.5 }) {
+                fail("\(name) with the controls down: the video stands at \(enginePosition() ?? -1) s, not \(start + offset) s: \(stateReading)")
+            }
+        }
+        // The controls up, the timeline focused: a press skips the same step.
+        XCUIRemote.shared.press(.up)
+        if !waitUntil(3, { self.state("controls") == "true" && self.focusedId == "player.scrub" }) {
+            return fail("Up doesn't bring the controls up on the timeline: \(stateReading)")
+        }
+        XCUIRemote.shared.press(.right)
+        if !waitUntil(4, { abs((self.enginePosition() ?? -100) - (start + 30)) < 1.5 }) {
+            fail("Right on the timeline: the video stands at \(enginePosition() ?? -1) s, not \(start + 30) s: \(stateReading)")
+        }
+        if focusedId != "player.scrub" { fail("Right moved focus off the timeline to \(focusedId)") }
+        // Held, right fast-forwards (the scan at its first rate) and runs on after it is let go; a click steps its rate,
+        // and Play/Pause plays on from where it reached, as the system player's do.
+        XCUIRemote.shared.press(.right, forDuration: 1)
+        if !waitUntil(2, { self.state("scan") == "forward" }) { return fail("Right held 1 s scans nothing: \(stateReading)") }
+        let released = enginePosition() ?? 0
+        if !waitUntil(3, { (self.enginePosition() ?? 0) > released + 3 }) {
+            fail("the scan stood still once Right came up, at \(enginePosition() ?? -1) s: \(stateReading)")
+        }
+        XCUIRemote.shared.press(.right)
+        if !waitUntil(2, { self.state("scan") == "forward2" }) { fail("a click during the scan doesn't take its next rate: \(stateReading)") }
+        XCUIRemote.shared.press(.playPause)
+        if !waitUntil(2, { self.state("scan") == "none" }) { return fail("Play/Pause doesn't end the scan: \(stateReading)") }
+        if !enginePlays(true) { fail("the video doesn't play on after the scan: \(stateReading)") }
+        if (enginePosition() ?? 0) < start + 36 { fail("the video plays from \(enginePosition() ?? -1) s, not past the scan's start \(start + 30) s") }
+    }
+
+    /// Down with the controls down opens the panel across the bottom on its first tab (the episode's chapters), as Down
+    /// opens the system player's info panel; Back closes it.
+    func testRemoteDownOpensThePanelWithTheControlsDown() throws {
+        try openPlaying()
+        // Up, then down by themselves, as the other remote tests start: a Down within the player's first seconds brought
+        // the controls up instead (the panel's fallback while it has no tab).
+        raiseControls()
+        if !waitUntil(20, { self.state("controls") == "false" }) { return fail("the controls never went down: \(stateReading)") }
+        XCUIRemote.shared.press(.down)
+        if !waitUntil(3, { self.state("menu") != "none" }) { return fail("Down with the controls down opens no panel: \(stateReading)") }
+        XCUIRemote.shared.press(.menu)
+        if !waitUntil(3, { self.state("menu") == "none" }) { fail("Back doesn't close the panel: \(stateReading)") }
     }
 
     /// Previous, focused, restarts what plays past its first seconds ("Restart"); back at the start of the queue's first
@@ -1399,75 +1556,7 @@ final class PlayerSheetsTests: PlezyUITestCase {
         if let found { record("before picking '\(label)': \(stateReading)") }
         return found
         #else
-        // An iPhone's menu holds only the entries it shows, so one not in the tree yet is
-        // brought in by dragging the menu's list, the narrowest list on the screen (the screen's own span it), half its
-        // view at a time: up, as far as the list's foot (where a drag stops moving its entries), for one below, then
-        // down for one above (a menu opened again keeps its scroll, at the foot after a pick there). An iPad's menu
-        // holds them all. An entry in the tree but out of the menu's view (a submenu opened scrolled) is dragged to the
-        // view's middle. Slow drags held at their end: a swipe flings the list on a
-        // page or more, from one end past an entry in the middle (the options' HDR) to the other, or back and forth
-        // over it, never stopping with it in view.
-        let match = app.buttons.matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", label, "\(label),")).firstMatch
-        let phone = UIDevice.current.userInterfaceIdiom == .phone
-        let found = match.exists(within: 5)
-        guard found || phone, let menu = app.collectionViews.allElementsBoundByIndex
-            .filter({ $0.exists && $0.frame.width < app.frame.width }).min(by: { $0.frame.width < $1.frame.width }) else {
-            return found ? match : nil
-        }
-        // A phone's menu in landscape shows less than its list's frame says: the list runs on below the menu's platter
-        // (a fifth of it on an iPhone 17, a fifteenth on the Duo), and a tap there lands beside the menu and closes it.
-        // What shows is the platter: the tallest plain element at the list's top and leading edge, as wide and shorter
-        // (over half as tall: not the menu's header). An iPad's menu shows its whole list.
-        let list = menu.frame
-        var platter = list
-        if let tree = try? app.snapshot() {
-            var nodes = [tree]
-            var tallest = list.height / 2
-            while let node = nodes.popLast() {
-                nodes += node.children
-                let frame = node.frame
-                let edge = abs(frame.minX - list.minX) < 0.5 && abs(frame.minY - list.minY) < 0.5 && abs(frame.width - list.width) < 0.5
-                if node.elementType == .other, edge, frame.height < list.height, frame.height > tallest {
-                    tallest = frame.height
-                    platter = frame
-                }
-            }
-        }
-        let view = platter.insetBy(dx: 0, dy: 8)
-        // Moves the list's entries up by `distance` points (down for a negative one) from the view's middle.
-        func drag(_ distance: CGFloat) {
-            let distance = max(-view.height * 0.8, min(view.height * 0.8, distance))
-            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: view.midX, dy: view.midY + distance / 2))
-            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -distance)), withVelocity: .slow, thenHoldForDuration: 0.3)
-            // The list's scroll settles before its entries are compared.
-            Thread.sleep(forTimeInterval: 0.5)
-        }
-        // Where the list's entries lie: the same after a drag its end stopped.
-        let entries = { (try? menu.snapshot().children.map(\.frame)) ?? [] }
-        var downTheList = true
-        for _ in 0..<16 {
-            guard match.exists else {
-                let before = entries()
-                drag(downTheList ? view.height / 2 : -view.height / 2)
-                if !match.exists, entries() == before {
-                    // The list's end: up the list from here; both ends met, the menu doesn't hold it.
-                    if !downTheList { return nil }
-                    downTheList = false
-                }
-                continue
-            }
-            // In view where it lies whole inside the menu's list (UIKit reports no hittability for an entry scrolled out
-            // of the list: asking throws). Read once it holds still: the menu opening moves it.
-            var frame = match.frame
-            for _ in 0..<10 {
-                Thread.sleep(forTimeInterval: 0.2)
-                guard match.exists, match.frame != frame else { break }
-                frame = match.frame
-            }
-            if frame.height > 0, frame.minY >= view.minY, frame.maxY <= view.maxY { return match }
-            drag(frame.midY - view.midY)
-        }
-        return match.exists ? match : nil
+        return scrolledMenuEntry(label)
         #endif
     }
 
@@ -1549,18 +1638,19 @@ final class PlayerSheetsTests: PlezyUITestCase {
         return reading.components(separatedBy: " ").first { $0.hasPrefix("\(name)=") }.map { String($0.dropFirst(name.count + 1)) } ?? ""
     }
 
-    /// The seconds in a banner's time left: `4:59`, `1:02:03`, or `1m 48s` / `29s` / `1h 2m` ("Playback will pause in
-    /// 1m 48s"); 0 without one.
+    /// The seconds in a banner's time left: `4:59`, `1:02:03`, or each number before its unit, `1 h 2 min` / `12 min` /
+    /// `29 s` (German `1 Std 2 Min`, `29 Sek`) ("Playback will pause in 12 min"); 0 without one.
     private func minutes(_ banner: String) -> Int {
-        if let clock = banner.split(separator: " ").last(where: { $0.contains(":") }) {
+        let words = banner.split(separator: " ")
+        if let clock = words.last(where: { $0.contains(":") }) {
             return clock.split(separator: ":").compactMap { Int($0.filter(\.isNumber)) }.reduce(0) { $0 * 60 + $1 }
         }
-        return banner.split(separator: " ").reduce(0) { total, word in
-            guard let unit = word.last, let value = Int(word.dropLast()) else { return total }
-            switch unit {
-            case "h": return total + value * 3600
-            case "m": return total + value * 60
-            case "s": return total + value
+        return zip(words, words.dropFirst()).reduce(0) { total, pair in
+            guard let value = Int(pair.0) else { return total }
+            switch pair.1.lowercased() {
+            case "h", "std": return total + value * 3600
+            case "min": return total + value * 60
+            case "s", "sek": return total + value
             default: return total
             }
         }

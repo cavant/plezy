@@ -9,8 +9,10 @@ import com.edde746.plezy.model.BackendKind
 import com.edde746.plezy.model.MediaItem
 import com.edde746.plezy.model.MediaKind
 import com.edde746.plezy.model.ServerId
+import com.edde746.plezy.model.WatchedRule
 import com.edde746.plezy.model.buildGlobalKey
 import kotlin.time.Duration
+import kotlin.time.Instant
 import kotlinx.coroutines.flow.MutableStateFlow
 
 /** The queue contract of [OfflineWatchQueue] in memory; every write is one clock millisecond later than the last. */
@@ -104,6 +106,13 @@ internal class InMemoryOfflineWatchQueue : OfflineWatchQueue {
         return before - rows.size
     }
 
+    override suspend fun deleteActions(profileId: String?, serverId: ServerId, clientScopeId: String?, itemId: String): Int {
+        val globalKey = buildGlobalKey(serverId, itemId)
+        val before = rows.size
+        rows.removeAll { it.isSameItem(profileId, globalKey, clientScopeId) }
+        return before - rows.size
+    }
+
     override suspend fun actionsForKeys(
         globalKeys: Set<String>,
         profileId: String?,
@@ -120,7 +129,7 @@ internal class InMemoryOfflineWatchQueue : OfflineWatchQueue {
     override suspend fun pendingActions(profileId: String): List<OfflineWatchAction> =
         rows.filter { it.profileId == profileId }.sortedWith(compareBy<OfflineWatchAction> { it.createdAt }.thenBy { it.rowId })
 
-    override suspend fun pendingCount(profileId: String?, maxSyncAttempts: Int): Int =
+    fun pendingCount(profileId: String?, maxSyncAttempts: Int): Int =
         rows.count { (profileId == null || it.profileId == profileId) && it.syncAttempts < maxSyncAttempts }
 
     override suspend fun deleteIfUnchanged(rowId: Long, revision: Long): Boolean = rows.removeAll { it.rowId == rowId && it.updatedAt == revision }
@@ -217,19 +226,23 @@ internal class FakeBackendCache : BackendCache {
  */
 internal class RecordingBackend(serverId: String, backend: BackendKind, scopeId: String? = null) : FakeMediaBackend(serverId, backend, scopeId = scopeId) {
     data class Report(val itemId: String, val positionMs: Long, val durationMs: Long?, val report: PlaybackReportMetadata? = null)
+    data class PlayState(val itemId: String, val positionMs: Long, val played: Boolean, val lastPlayedAt: Instant)
 
     val started = mutableListOf<Report>()
     val stopped = mutableListOf<Report>()
+    val playStates = mutableListOf<PlayState>()
     val watched = mutableListOf<String>()
     val unwatched = mutableListOf<String>()
 
     init {
         marksWatchedOnPlaybackStopped = backend == BackendKind.JELLYFIN
+        if (backend.usesMediaBrowserApi) rule = WatchedRule.MediaBrowser.JELLYFIN
         items = { id -> MediaItem(id = id, backend = backend, kind = MediaKind.MOVIE, serverId = serverId) }
         markWatchedHandler = { watched += it.id }
         markUnwatchedHandler = { unwatched += it.id }
         playbackStartedHandler = { id, position, duration -> started += Report(id, position.inWholeMilliseconds, duration?.inWholeMilliseconds) }
         playbackStoppedHandler = { id, position, duration: Duration?, report -> stopped += Report(id, position.inWholeMilliseconds, duration?.inWholeMilliseconds, report) }
+        writePlayStateHandler = { item, position, played, at -> playStates += PlayState(item.id, position.inWholeMilliseconds, played, at) }
         cacheHandle = FakeBackendCache()
     }
 }

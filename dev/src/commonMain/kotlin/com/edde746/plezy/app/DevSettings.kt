@@ -10,9 +10,6 @@ import com.edde746.plezy.settings.DeinterlaceMode
 import com.edde746.plezy.settings.SubAssOverride
 import com.edde746.plezy.settings.SubtitleRenderResolution
 import com.edde746.plezy.model.EpisodePosterMode
-import com.edde746.plezy.playback.AudioChannels
-import com.edde746.plezy.playback.ShaderPreset
-import com.edde746.plezy.playback.VideoFit
 import com.edde746.plezy.playback.players.KnownPlayers
 import com.edde746.plezy.settings.AppLocale
 import com.edde746.plezy.settings.AppSettings
@@ -26,6 +23,9 @@ import com.edde746.plezy.settings.EpisodeAction
 import com.edde746.plezy.settings.ViewMode
 import com.edde746.plezy.settings.VisualEffects
 import com.edde746.plezy.watch.WatchPartyRelays
+import dev.edde746.mpv.engine.AudioChannels
+import dev.edde746.mpv.engine.ShaderPreset
+import dev.edde746.mpv.engine.VideoFit
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.coroutines.cancellation.CancellationException
@@ -34,7 +34,8 @@ import kotlin.time.Duration.Companion.seconds
 /**
  * A device setting a development session starts with (`--dev-setting`, [DevLaunch]), as given on the command line:
  * [parse] reads `<key>=<value>` by [DeviceSetting.key]. The switches
- * (`enable_hardware_decoding`, `enable_hdr`, `match_content_frame_rate`, `audio_passthrough`, `audio_normalization`,
+ * (`enable_hardware_decoding`, `enable_hdr`, `match_content_frame_rate`, `match_content_resolution`, `audio_passthrough`,
+ * `audio_normalization`,
  * `enable_discord_rpc`, `crash_reporting`, `ambient_lighting`, `require_profile_selection_on_open`,
  * the playback info's `show_performance_overlay` and `auto_hide_performance_overlay`, `start_in_fullscreen`,
  * `force_skip_marker_fallback`) take
@@ -225,6 +226,7 @@ private val DEV_SWITCHES: List<DeviceSetting<Boolean>> = listOf(
     AppSettings.enableHardwareDecoding,
     AppSettings.enableHdr,
     AppSettings.matchContentFrameRate,
+    AppSettings.matchContentResolution,
     AppSettings.audioNormalization,
     AppSettings.gestureBrightnessSwipe,
     AppSettings.gestureVolumeSwipe,
@@ -303,8 +305,8 @@ private fun valueSetting(key: String, value: String, spec: String): DevSetting? 
         AppSettings.subtitleRenderResolution.key -> named(AppSettings.subtitleRenderResolution, SubtitleRenderResolution.entries)
         // A family as given (none stored: the default), on this device or not.
         AppSettings.subtitleFont.key -> DevSetting.Value(AppSettings.subtitleFont, value.trim().takeIf(String::isNotEmpty), value)
-        // The user's mpv.conf as given.
-        AppSettings.mpvConfigText.key -> DevSetting.Value(AppSettings.mpvConfigText, value, value)
+        // The user's mpv.conf as given, each `\n` a line break: a UI test's launch argument loses real ones.
+        AppSettings.mpvConfigText.key -> value.replace("\\n", "\n").let { DevSetting.Value(AppSettings.mpvConfigText, it, it) }
         AppSettings.skipIntroMode.key -> named(AppSettings.skipIntroMode, SkipMode.entries)
         AppSettings.skipCreditsMode.key -> named(AppSettings.skipCreditsMode, SkipMode.entries)
         // Unset is the form factor's default (`DeviceSettings.audioPassthroughOn`); a run sets it either way.

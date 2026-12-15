@@ -359,7 +359,7 @@ class SeerrRequestStore internal constructor(
         reconciledPermissions = current
         if (previous != current) {
             authorityGeneration++
-            val hadAdvanced = previous != null && SeerrPermission.has(previous, SeerrPermission.REQUEST_ADVANCED)
+            val hadAdvanced = previous != null && SeerrPermission.canRequestAdvanced(previous)
             if (hadAdvanced != advancedAllowed) serverListGeneration++
             if (!advancedAllowed && hadAdvanced) {
                 allServers = emptyList()
@@ -399,7 +399,7 @@ class SeerrRequestStore internal constructor(
 
     private val canRequest: Boolean get() = SeerrPermission.canRequest(livePermissions, movie)
 
-    private val advancedAllowed: Boolean get() = SeerrPermission.has(livePermissions, SeerrPermission.REQUEST_ADVANCED)
+    private val advancedAllowed: Boolean get() = SeerrPermission.canRequestAdvanced(livePermissions)
 
     private val can4k: Boolean
         get() {
@@ -569,7 +569,7 @@ class SeerrRequestStore internal constructor(
             val labels = options.filter { it.id in chosen }.map { it.label ?: "#${it.id}" }
             SeerrTagsPicker(
                 label = T.seerr.tags,
-                summary = if (labels.isEmpty()) T.seerr.noTags else labels.joinToString(", "),
+                summary = if (labels.isEmpty()) T.seerr.noTags else labels.joinToString(T.detail.listSeparator),
                 expanded = tagsExpanded,
                 options = options.map { SeerrPickerOption(it.id, it.label ?: "#${it.id}", it.id in chosen) },
             )

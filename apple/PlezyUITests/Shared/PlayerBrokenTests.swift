@@ -24,7 +24,7 @@ import UIKit
 /// `<kind>=<user>:<password>@<url>`, an administrator; the default Jellyfin without it), on which nothing is played but
 /// what the test sets, and deletes it as it ends; Live TV signs in as the server's account itself.
 final class PlayerBrokenTests: PlezyUITestCase {
-    private var account: BrokenTestAccount?
+    private var account: MediaBrowserTestAccount?
     private var notes = 0
 
     private static var server: String {
@@ -279,7 +279,7 @@ final class PlayerBrokenTests: PlezyUITestCase {
         for (orientation, name) in landscape + portrait {
             if orientation == .portrait {
                 tapControl("player.more")
-                if let unlock = menuEntry("Unlock Rotation") { unlock.tap() } else { fail("no Unlock Rotation in the options menu: \(stateReading)") }
+                if let unlock = scrolledMenuEntry("Unlock Rotation") { unlock.tap() } else { fail("no Unlock Rotation in the options menu: \(stateReading)") }
             }
             turn(to: orientation)
             if !waitUntil(10, { (self.screenFrame.width > self.screenFrame.height) == orientation.isLandscape }) {
@@ -462,7 +462,7 @@ final class PlayerBrokenTests: PlezyUITestCase {
         guard waitForFirstFrame() else { return }
         _ = waitUntil(10) { self.position() >= 2 }
         guard openMenu("player.more") else { return }
-        guard let lock = menuEntry("Lock Screen") else { return fail("the options menu has no Lock Screen") }
+        guard let lock = scrolledMenuEntry("Lock Screen") else { return fail("the options menu has no Lock Screen") }
         lock.tap()
         let shield = element("player.lockShield")
         guard shield.exists(within: 5) else { return fail("Lock screen locks nothing: \(stateReading)") }
@@ -721,9 +721,9 @@ final class PlayerBrokenTests: PlezyUITestCase {
 
     /// Signs in as a new account of the server and launches the app as it, with `arguments` after it, the test going on
     /// past a failed check (each check reports what it saw).
-    private func launchAsNewAccount(settings: [String] = [], _ arguments: [String], prepare: (BrokenTestAccount) throws -> Void = { _ in }) throws {
+    private func launchAsNewAccount(settings: [String] = [], _ arguments: [String], prepare: (MediaBrowserTestAccount) throws -> Void = { _ in }) throws {
         executionTimeAllowance = 600
-        let account = try BrokenTestAccount.create(on: Self.server)
+        let account = try MediaBrowserTestAccount.create(on: Self.server)
         self.account = account
         try prepare(account)
         launchDev(settings: settings, arguments: ["--dev-server", account.spec] + arguments)
@@ -877,9 +877,9 @@ final class PlayerBrokenTests: PlezyUITestCase {
     /// The options menu's Sleep Timer (title-cased, as Apple menus show English), then its `choice`.
     private func pickSleepTimer(_ choice: String) {
         guard openMenu("player.more") else { return }
-        guard let page = menuEntry("Sleep Timer") else { return fail("the options menu has no Sleep Timer") }
+        guard let page = scrolledMenuEntry("Sleep Timer") else { return fail("the options menu has no Sleep Timer") }
         page.tap()
-        guard let entry = menuEntry(choice) else { return fail("the sleep timer menu has no \(choice)") }
+        guard let entry = scrolledMenuEntry(choice) else { return fail("the sleep timer menu has no \(choice)") }
         entry.tap()
     }
 
@@ -896,50 +896,6 @@ final class PlayerBrokenTests: PlezyUITestCase {
         }
         fail("\(id) opens no menu: \(stateReading)")
         return false
-    }
-
-    /// The open menu's entry `label` (an entry with a second line counts by its first), dragged into the menu's view
-    /// where an iPhone's menu holds it out of view (PlayerSheetsTests' `optionalEntry`).
-    private func menuEntry(_ label: String) -> XCUIElement? {
-        let match = app.buttons.matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", label, "\(label),")).firstMatch
-        let phone = UIDevice.current.userInterfaceIdiom == .phone
-        let found = match.exists(within: 5)
-        guard found || phone, let menu = app.collectionViews.allElementsBoundByIndex
-            .filter({ $0.exists && $0.frame.width < app.frame.width }).min(by: { $0.frame.width < $1.frame.width }) else {
-            return found ? match : nil
-        }
-        let list = menu.frame.insetBy(dx: 0, dy: 8)
-        let view = CGRect(x: list.minX, y: list.minY, width: list.width, height: list.height * (phone ? 0.75 : 1))
-        func drag(_ distance: CGFloat) {
-            let distance = max(-view.height * 0.8, min(view.height * 0.8, distance))
-            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: view.midX, dy: view.midY + distance / 2))
-            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -distance)), withVelocity: .slow, thenHoldForDuration: 0.3)
-            // The list's scroll settles before its entries are compared.
-            Thread.sleep(forTimeInterval: 0.5)
-        }
-        let entries = { (try? menu.snapshot().children.map(\.frame)) ?? [] }
-        var downTheList = true
-        for _ in 0..<16 {
-            guard match.exists else {
-                let before = entries()
-                drag(downTheList ? view.height / 2 : -view.height / 2)
-                if !match.exists, entries() == before {
-                    if !downTheList { return nil }
-                    downTheList = false
-                }
-                continue
-            }
-            var frame = match.frame
-            for _ in 0..<10 {
-                // The entry's frame is read until it stops moving.
-                Thread.sleep(forTimeInterval: 0.2)
-                guard match.exists, match.frame != frame else { break }
-                frame = match.frame
-            }
-            if frame.height > 0, frame.minY >= view.minY, frame.maxY <= view.maxY { return match }
-            drag(frame.midY - view.midY)
-        }
-        return match.exists ? match : nil
     }
 
     /// The median grey (0–255) of a capsule's inside, `area` in window points, clear of its round ends.
@@ -1010,103 +966,5 @@ final class PlayerBrokenTests: PlezyUITestCase {
         attachment.name = String(format: "note %@ %02d %@", testKey, notes, name)
         attachment.lifetime = .keepAlways
         add(attachment)
-    }
-}
-
-/// A new account on a Jellyfin or Emby test server, added by the spec's administrator: every library, Maestro Show's
-/// and Yume Anime's episodes unplayed, no password. `remove()` deletes it.
-private struct BrokenTestAccount {
-    struct Failure: LocalizedError, CustomStringConvertible {
-        let description: String
-        var errorDescription: String? { description }
-    }
-
-    /// The account's `--dev-server` spec.
-    let spec: String
-    private let kind: String
-    private let base: String
-    private let adminToken: String
-    private let token: String
-    private let user: String
-    private static let client = "MediaBrowser Client=\"Plezy UI tests\", Device=\"ui-tests\", DeviceId=\"plezy-ui-tests-\(UUID().uuidString)\", Version=\"1\""
-
-    static func create(on server: String) throws -> BrokenTestAccount {
-        guard let equals = server.firstIndex(of: "="), let at = server.lastIndex(of: "@") else {
-            throw Failure(description: "no <kind>=<user>:<password>@<url> in \(server)")
-        }
-        let kind = String(server[..<equals])
-        guard kind == "jellyfin" || kind == "emby" else { throw XCTSkip("\(kind) has no account API here") }
-        let credentials = server[server.index(after: equals)..<at].split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
-        let base = String(server[server.index(after: at)...])
-        let admin = try call("POST", "\(base)/Users/AuthenticateByName", token: nil, body: ["Username": credentials[0], "Pw": credentials.count > 1 ? credentials[1] : ""])
-        guard let adminToken = admin["AccessToken"] as? String else { throw Failure(description: "the administrator's sign-in answered no token") }
-        let name = "ui-tests-\(UUID().uuidString.prefix(8).lowercased())"
-        _ = try call("POST", "\(base)/Users/New", token: adminToken, body: ["Name": name])
-        let auth = try call("POST", "\(base)/Users/AuthenticateByName", token: nil, body: ["Username": name, "Pw": ""])
-        guard let token = auth["AccessToken"] as? String, let user = (auth["User"] as? [String: Any])?["Id"] as? String else {
-            throw Failure(description: "the new account's sign-in answered no token")
-        }
-        let account = BrokenTestAccount(spec: "\(kind)=\(name):@\(base)", kind: kind, base: base, adminToken: adminToken, token: token, user: user)
-        do {
-            try FreshAccountWatchState.blank(kind: kind, base: base, user: user) { try call($0, $1, token: token, body: $2) }
-        } catch {
-            try? account.remove()
-            throw error
-        }
-        return account
-    }
-
-    func remove() throws {
-        _ = try Self.call("DELETE", "\(base)/Users/\(user)", token: adminToken, body: nil)
-    }
-
-    /// The episode `title` of `show` `seconds` in, unwatched, played just now: in Continue Watching.
-    func setResume(_ show: String, _ title: String, seconds: Int) throws {
-        guard let id = try episodes(of: show).first(where: { $0.name == title })?.id else {
-            throw Failure(description: "the test server has no \(title)")
-        }
-        let date = ISO8601DateFormatter().string(from: Date())
-        try setUserData((id, title), ["PlaybackPositionTicks": seconds * 10_000_000, "Played": false, "LastPlayedDate": date])
-    }
-
-    /// The episodes of the show `title`, every season's.
-    private func episodes(of title: String) throws -> [(id: String, name: String)] {
-        let query = title.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? title
-        let found = try Self.call("GET", "\(base)/Users/\(user)/Items?Recursive=true&IncludeItemTypes=Series&SearchTerm=\(query)", token: token, body: nil)
-        guard let show = (found["Items"] as? [[String: Any]])?.first(where: { $0["Name"] as? String == title })?["Id"] as? String else {
-            throw Failure(description: "the test server has no show \(title)")
-        }
-        let episodes = try Self.call("GET", "\(base)/Shows/\(show)/Episodes?UserId=\(user)", token: token, body: nil)
-        return ((episodes["Items"] as? [[String: Any]]) ?? []).compactMap { item in
-            guard let id = item["Id"] as? String, let name = item["Name"] as? String else { return nil }
-            return (id, name)
-        }
-    }
-
-    private func setUserData(_ episode: (id: String, name: String), _ body: [String: Any]) throws {
-        let path = kind == "jellyfin" ? "/UserItems/\(episode.id)/UserData?userId=\(user)" : "/Users/\(user)/Items/\(episode.id)/UserData"
-        _ = try Self.call("POST", base + path, token: token, body: body)
-    }
-
-    private static func call(_ method: String, _ url: String, token: String?, body: [String: Any]?) throws -> [String: Any] {
-        var request = URLRequest(url: URL(string: url)!, timeoutInterval: 15)
-        request.httpMethod = method
-        request.setValue(client, forHTTPHeaderField: "X-Emby-Authorization")
-        if let token { request.setValue(token, forHTTPHeaderField: "X-Emby-Token") }
-        if let body {
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        }
-        let done = DispatchSemaphore(value: 0)
-        nonisolated(unsafe) var answer: Result<[String: Any], any Error> = .failure(Failure(description: "\(method) \(url) never answered"))
-        URLSession.shared.dataTask(with: request) { data, response, error in
-            defer { done.signal() }
-            if let error { answer = .failure(error); return }
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            guard (200..<300).contains(status) else { answer = .failure(Failure(description: "\(method) \(url) answered \(status)")); return }
-            answer = .success(data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:])
-        }.resume()
-        done.wait()
-        return try answer.get()
     }
 }

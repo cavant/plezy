@@ -70,7 +70,7 @@ import com.edde746.plezy.ui.catalog.CatalogDetailIntents
 import com.edde746.plezy.ui.detail.CollectionPage
 import com.edde746.plezy.ui.detail.DetailContent
 import com.edde746.plezy.ui.detail.DetailFixture
-import com.edde746.plezy.ui.focus.arrowKeyFocus
+import dev.edde746.focus.arrowKeyFocus
 import com.edde746.plezy.ui.icons.PlezyIcons
 import com.edde746.plezy.ui.music.AlbumScreen
 import com.edde746.plezy.ui.music.ArtistScreen
@@ -426,6 +426,7 @@ class ActionRowTest {
                 when (name) {
                     "getState" -> MutableStateFlow(MusicState())
                     "getPosition" -> MutableStateFlow(Duration.ZERO)
+                    "getErrors" -> emptyFlow<Throwable>()
                     else -> null
                 }
             }

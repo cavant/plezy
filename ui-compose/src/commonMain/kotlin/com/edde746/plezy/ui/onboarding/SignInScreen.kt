@@ -37,6 +37,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.VerbatimTtsAnnotation
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -59,7 +61,7 @@ import com.edde746.plezy.ui.components.PlezyIconButton
 import com.edde746.plezy.ui.components.QrCodeImage
 import com.edde746.plezy.ui.components.SystemBackHandler
 import com.edde746.plezy.ui.components.qrSize
-import com.edde746.plezy.ui.focus.FocusInto
+import dev.edde746.focus.FocusInto
 import com.edde746.plezy.ui.icons.PlezyIcons
 import com.edde746.plezy.ui.probe.layoutProbe
 import com.edde746.plezy.ui.theme.LocalPlezyDimens
@@ -220,7 +222,11 @@ private fun LinkCode(code: String) {
         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
     )
     Text(
-        code,
+        buildAnnotatedString {
+            pushTtsAnnotation(VerbatimTtsAnnotation(code))
+            append(code)
+            pop()
+        },
         Modifier.layoutProbe("signin.code"),
         style = MaterialTheme.typography.displaySmall.copy(fontFamily = FontFamily.Monospace, letterSpacing = 4.sp),
         maxLines = 1,

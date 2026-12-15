@@ -32,7 +32,6 @@ import com.edde746.plezy.model.MediaFilePart
 import com.edde746.plezy.model.MediaFileVersion
 import com.edde746.plezy.model.MediaStreamDetails
 import com.edde746.plezy.model.MediaStreamKind
-import com.edde746.plezy.playback.TrackKind
 import com.edde746.plezy.presentation.player.ChapterItem
 import com.edde746.plezy.presentation.player.FileInfoState
 import com.edde746.plezy.presentation.player.OptionChoice
@@ -46,6 +45,7 @@ import com.edde746.plezy.presentation.player.TrackItem
 import com.edde746.plezy.presentation.player.VersionsMenu
 import com.edde746.plezy.strings.T
 import com.edde746.plezy.ui.probe.LayoutProbe
+import dev.edde746.mpv.engine.TrackKind
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -186,7 +186,7 @@ class PlayerSheetsTest {
             tracks.copy(menu = PlayerMenu.AUDIO)
         }
         onNode(row("Japanese")).assertExists()
-        onNodeWithText(T.player.menu.audioDelay).assertExists()
+        onNodeWithText(T.videoSettings.audioSync).assertExists()
         onNodeWithText(T.settings.audioChannelLimitStereo).assertExists()
         runOnIdle {
             val delay = bounds.getValue("player.menu.delay")

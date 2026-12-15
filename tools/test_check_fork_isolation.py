@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Unit tests for tools/check_fork_isolation.py."""
+
+from __future__ import annotations
+
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+import check_fork_isolation as guard
+
+
+def _git(cwd: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True)
+
+
+def _seed_minimal_repo(root: Path) -> None:
+    _git(root, "init", "-b", "main")
+    _git(root, "config", "user.name", "Test")
+    _git(root, "config", "user.email", "test@example.com")
+
+    (root / "android/app/src/main/kotlin/com/edde746/plezy/shield").mkdir(parents=True)
+    (root / "android/app/src/main/kotlin/com/edde746/plezy/output").mkdir(parents=True)
+    (root / ".agents/rules").mkdir(parents=True)
+
+    (root / guard.ANDROID_PLATFORM_PATH).write_text(
+        "package com.edde746.plezy\ninternal class AndroidPlatform(c: Any)\n",
+        encoding="utf-8",
+    )
+    (root / guard.PLEZY_APPLICATION_PATH).write_text(
+        "package com.edde746.plezy\nval p = AndroidPlatform(this)\n",
+        encoding="utf-8",
+    )
+    (root / "android/app/src/main/kotlin/com/edde746/plezy/PlezyMpvEngine.kt").write_text(
+        "class PlezyMpvEngine\n",
+        encoding="utf-8",
+    )
+    _git(root, "add", ".")
+    _git(root, "commit", "-m", "upstream base")
+    _git(root, "update-ref", "refs/upstream-tags/3.0.0-beta.9", "HEAD")
+
+    # Apply clean fork customizations
+    (root / ".upstream-base").write_text("3.0.0-beta.9\n", encoding="utf-8")
+    (root / "AGENTS.md").write_text("# Plezy-Shield\n", encoding="utf-8")
+    (root / ".agents/rules/shield-isolation.md").write_text("---\ntrigger: always_on\n---\n", encoding="utf-8")
+    (root / guard.ANDROID_PLATFORM_PATH).write_text(
+        "package com.edde746.plezy\ninternal open class AndroidPlatform(c: Any)\n",
+        encoding="utf-8",
+    )
+    (root / guard.PLEZY_APPLICATION_PATH).write_text(
+        "package com.edde746.plezy\nimport com.edde746.plezy.shield.ShieldAndroidPlatform\nval p = ShieldAndroidPlatform(this)\n",
+        encoding="utf-8",
+    )
+    (root / guard.SHIELD_PLATFORM_PATH).write_text(
+        "package com.edde746.plezy.shield\nclass ShieldAndroidPlatform(c: Any) : AndroidPlatform(c)\n",
+        encoding="utf-8",
+    )
+    (root / guard.HA_SYNC_PATH).write_text(
+        "object AndroidHomeAssistantSync { private var lastReportedState: String? = null; "
+        "private var lastReportedMediaKey: String? = null; fun shouldDispatchEvent() = true }\n",
+        encoding="utf-8",
+    )
+    _git(root, "add", ".")
+    _git(root, "commit", "-m", "fork customizations")
+
+
+class ForkIsolationGuardTests(unittest.TestCase):
+    def test_clean_isolated_repo_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _seed_minimal_repo(root)
+            self.assertEqual(guard.check_static_invariants(root), [])
+            self.assertEqual(guard.check_upstream_diff_surface(root, "refs/upstream-tags/3.0.0-beta.9"), [])
+
+    def test_rejects_shield_logic_in_android_platform(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _seed_minimal_repo(root)
+            (root / guard.ANDROID_PLATFORM_PATH).write_text(
+                "package com.edde746.plezy\n"
+                "import com.edde746.plezy.shield.ShieldCustomPrefs\n"
+                "internal open class AndroidPlatform(c: Any) { val x = ShieldCustomPrefs }\n",
+                encoding="utf-8",
+            )
+            static_errors = guard.check_static_invariants(root)
+            self.assertTrue(any("forbidden Shield reference" in e for e in static_errors))
+            diff_errors = guard.check_upstream_diff_surface(root, "refs/upstream-tags/3.0.0-beta.9")
+            self.assertTrue(any("exceeds strict isolation cap" in e for e in diff_errors))
+
+    def test_rejects_forbidden_core_player_file_edit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _seed_minimal_repo(root)
+            (root / "android/app/src/main/kotlin/com/edde746/plezy/PlezyMpvEngine.kt").write_text(
+                "class PlezyMpvEngine { /* direct hack */ }\n",
+                encoding="utf-8",
+            )
+            errors = guard.check_upstream_diff_surface(root, "refs/upstream-tags/3.0.0-beta.9")
+            self.assertTrue(any("Forbidden direct edit" in e for e in errors))
+
+    def test_rejects_tracked_keystore_and_oversized_rule(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _seed_minimal_repo(root)
+            (root / "Morphe.keystore").write_bytes(b"fake-secret")
+            _git(root, "add", "Morphe.keystore")
+            (root / "AGENTS.md").write_text("x" * 24_001, encoding="utf-8")
+            errors = guard.check_static_invariants(root)
+            self.assertTrue(any("Morphe.keystore" in e for e in errors))
+            self.assertTrue(any("exceeds Antigravity" in e for e in errors))
+
+    def test_allows_workflow_diff_preserved_during_ci_sync(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _seed_minimal_repo(root)
+            (root / ".github/workflows").mkdir(parents=True)
+            (root / ".github/workflows/build.yml").write_text("name: Preserved\n", encoding="utf-8")
+            errors = guard.check_upstream_diff_surface(root, "refs/upstream-tags/3.0.0-beta.9")
+            self.assertEqual(errors, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

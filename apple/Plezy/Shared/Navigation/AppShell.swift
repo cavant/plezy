@@ -21,14 +21,17 @@ import PlezyKit
 /// - Mac: the window's sidebar (`NavigationSplitView`, `Sidebar`) with the destinations, the libraries and the running
 ///   profile at its bottom, whose menu holds Settings (no row of its own), which Always Keep Sidebar Open keeps shown;
 ///   the toolbar is compact (the window's `unifiedCompact` style) and holds navigation only.
-/// - Apple TV: the top tab bar.
+/// - Apple TV: the top tab bar, its tabs names alone but the last, Search, the magnifying glass alone.
 ///
 /// A stack with no top-level destination (the sign-in, the required profile picker, a `--dev-open` start on another
-/// screen) shows its screens without the chrome: the root switch between signing in and the running app. Offline, or
-/// while a server refuses the account, a line over the screens says so (`ShellNoticeLine`): on iOS across the top of
-/// each tab's stack, whose screens start under it (`tabScreen`). The shell's toasts show in the band at the foot of the
-/// screen on top (`ToastRelay`, `RouteStack`), clear of the tab bar, the mini-player and the cast or playback bar, and
-/// over the Mac's Now Playing in its own. The menus' destinations (`AppCommands`) go through the shell too. Music: Now
+/// screen) shows its screens without the chrome: the root switch between signing in and the running app. Offline, the
+/// running profile's item in the chrome carries the offline mark and its menu starts with Reconnect (iPhone's profile tab,
+/// the sidebars' `ProfileHeader`; Settings' profile row, which Apple TV and iPad's bar without a sidebar have alone);
+/// nothing over the screens moves. While a server refuses the account, a line over the screens says so
+/// (`ShellNoticeLine`): on iOS across the top of each tab's stack, whose screens start under it (`tabScreen`). The
+/// shell's toasts show in the band at the foot of the screen on top (`ToastRelay`, `RouteStack`), clear of the tab bar,
+/// the mini-player and the cast or playback bar, and over the Mac's Now Playing in its own. The menus' destinations
+/// (`AppCommands`) go through the shell too. Music: Now
 /// Playing is a full-screen cover while it is the top screen; on the Mac the full-window player over the window, with the playback
 /// bar and its side panel on the split view while music plays (`MacNowPlaying`). On Apple TV the remote's Play/Pause
 /// that no screen takes pauses the music or plays it again (`NowPlayingCenter.remotePlayPause`).
@@ -118,6 +121,8 @@ struct AppShell: View {
         let reduced = ArtworkScreen.display(scale: displayScale, tv: appearance.tv, visualEffects: appearance.visualEffects).reduced
         chrome(shell: shell, screens: screens.filter { !($0 is RouteNowPlaying) }, nowPlaying: nowPlaying)
             #if os(macOS)
+            // Under Now Playing, which covers the window, the screens aren't the ones shown.
+            .environment(\.screenOnTop, !nowPlaying)
             // Under the player the screens take no keys: Tab and the arrows stay in the player's controls rather than
             // reaching the screen hidden behind it.
             .disabled(playerShown)
@@ -233,12 +238,7 @@ struct AppShell: View {
             #if os(macOS)
             .overlay {
                 if playerShown, let playback {
-                    PlayerScreen(playback: playback).id(ObjectIdentifier(playback))
-                        .disabled(overPlayer != nil)
-                        .castPlayerPicker(app.cast)
-                        .castNotice(app.cast, shown: true)
-                        // The overlay is outside the shell's environment: its cast button and "Casting from" line.
-                        .environment(\.cast, app.cast)
+                    playerContent(playback, overPlayer: overPlayer)
                     pickerOverPlayer(overPlayer)
                 }
             }
@@ -246,13 +246,7 @@ struct AppShell: View {
             .fullScreenCover(isPresented: playerBinding) {
                 ZStack {
                     Palette.background.ignoresSafeArea()
-                    if let playback {
-                        PlayerScreen(playback: playback).id(ObjectIdentifier(playback))
-                            .disabled(overPlayer != nil)
-                            .castPlayerPicker(app.cast)
-                            .castNotice(app.cast, shown: true)
-                            .environment(\.cast, app.cast)
-                    }
+                    if let playback { playerContent(playback, overPlayer: overPlayer) }
                     pickerOverPlayer(overPlayer)
                         .formFactorEnvironment(tv: appearance.tv)
                         .environment(\.visualEffects, appearance.visualEffects)
@@ -273,6 +267,14 @@ struct AppShell: View {
                 }
             }
             #endif
+    }
+
+    private func playerContent(_ playback: PlayerModel, overPlayer: (any Route)?) -> some View {
+        PlayerScreen(playback: playback).id(ObjectIdentifier(playback))
+            .disabled(overPlayer != nil)
+            .castPlayerPicker(app.cast)
+            .castNotice(app.cast, shown: true)
+            .environment(\.cast, app.cast)
     }
 
     /// The required profile picker over the player (`BackStackLayout.overPlayer`), in a stack of its own for its Back.
@@ -394,25 +396,29 @@ struct AppShell: View {
                 tabScreen(held.contains(shell.selected) ? shell.selected : first, shell: shell, screens: screens, tab: .profile)
                     .modifier(profileMenu(held, shell: shell))
                     .tabItem {
-                        profileTabLabel(selected: selection.wrappedValue == .profile)
+                        profileTabLabel(selected: selection.wrappedValue == .profile, offline: shell.offline)
                             .accessibilityLabel(T.shared.navigation.profileMenu(name: profileTitle))
+                            .accessibilityValue(shell.offline ? T.shared.downloads.syncRuleOffline : "")
                             .accessibilityIdentifier("nav.profile")
                     }
                     .tag(ShellTab.profile)
             }
         }
-        .task(id: app.userMenu.state.active?.avatarUrl) { await tabAvatar.load(app.userMenu.state.active?.avatarUrl) }
+        .task(id: app.userMenu.now.active?.avatarUrl) { await tabAvatar.load(app.userMenu.now.active?.avatarUrl) }
     }
 
-    /// The profile tab's title: the running profile's name (Profiles without one).
-    private var profileTitle: String { app.userMenu.state.active?.name ?? T.shared.profiles.sectionTitle }
+    /// The profile tab's title: the running profile's name (Profiles without one). The store's value itself, as the
+    /// tab's label: the tab bar a sign-in shows draws before this store's mirror has the profile.
+    private var profileTitle: String { app.userMenu.now.active?.name ?? T.shared.profiles.sectionTitle }
 
     /// The profile tab's label: the running profile's name over its avatar (`TabProfileAvatar`, ringed while
-    /// `selected`), the person symbol without a profile.
+    /// `selected`, the offline mark on it while `offline`), the person symbol without a profile.
     @ViewBuilder
-    private func profileTabLabel(selected: Bool) -> some View {
-        if let active = app.userMenu.state.active,
-           let image = tabAvatar.image(name: active.name, url: active.avatarUrl, selected: selected, tint: Palette.primary, scale: displayScale) {
+    private func profileTabLabel(selected: Bool, offline: Bool) -> some View {
+        if let active = app.userMenu.now.active,
+           let image = tabAvatar.image(
+               name: active.name, url: active.avatarUrl, selected: selected, offline: offline, tint: Palette.primary, scale: displayScale
+           ) {
             Label {
                 Text(active.name)
             } icon: {
@@ -423,9 +429,10 @@ struct AppShell: View {
         }
     }
 
-    /// The profile menu on a tab's screen (`ProfileTabMenu`), one list: the destinations `held` but Settings (the shown
-    /// one checked; a pick shows it), Settings, the other profiles (a lock where a PIN guards one) with Manage profiles,
-    /// and Log out (`UserMenuStore`, which asks first). None while the bar has no profile tab.
+    /// The profile menu on a tab's screen (`ProfileTabMenu`), one list: Reconnect while offline (`OfflineMenuEntry`'s,
+    /// apart from the rest; identifier `offline.reconnect`), the destinations `held` but Settings (the shown one
+    /// checked; a pick shows it), Settings, the other profiles (a lock where a PIN guards one) with Manage profiles, and
+    /// Log out (`UserMenuStore`, which asks first). None while the bar has no profile tab.
     private func profileMenu(_ held: [TopLevelDestination], shell: ShellUiState) -> ProfileTabMenu {
         guard !held.isEmpty else { return ProfileTabMenu(menu: nil, title: profileTitle, request: profileMenuRequest) }
         let state = app.userMenu.state
@@ -449,9 +456,21 @@ struct AppShell: View {
                 store.switchTo(id: profile.id)
             }
         }
+        var offline: [UIMenuElement] = []
+        if shell.offline {
+            let reconnecting = app.reconnect.state.reconnecting
+            let reconnect = UIAction(
+                title: reconnecting ? T.shared.watchTogether.reconnecting : T.shared.common.reconnect,
+                subtitle: T.shared.downloads.syncRuleOffline,
+                image: UIImage(systemName: "arrow.clockwise"),
+                attributes: reconnecting ? .disabled : []
+            ) { _ in app.session.reconnect.reconnect() }
+            reconnect.accessibilityIdentifier = "offline.reconnect"
+            offline = [UIMenu(options: .displayInline, children: [reconnect])]
+        }
         // One list without dividers in the store's order (Settings, the profiles, Manage profiles, Log out): the menu
-        // is short.
-        let entries = destinations + state.leadingActions.map(entry) + profiles + state.trailingActions.map(entry)
+        // is short. Offline's Reconnect heads it, apart.
+        let entries: [UIMenuElement] = offline + destinations + state.leadingActions.map(entry) + profiles + state.trailingActions.map(entry)
         return ProfileTabMenu(menu: UIMenu(children: entries), title: profileTitle, request: profileMenuRequest)
     }
     #endif
@@ -498,8 +517,13 @@ struct AppShell: View {
         let held = profileHeld(shell)
         let sidebarOnly = sidebarOnly(shell)
         let selection = selectionBinding(shell, screens: screens)
-        // The search role's tab is declared last (`destinationTab`).
-        let searchLast = searchRole != nil && shell.destinations.contains(.search) && !held.contains(.search)
+        // The search role's tab is declared last (`destinationTab`), as Apple TV's is, the bar's trailing end.
+        #if os(tvOS)
+        let searchAtEnd = true
+        #else
+        let searchAtEnd = searchRole != nil
+        #endif
+        let searchLast = searchAtEnd && shell.destinations.contains(.search) && !held.contains(.search)
         return TabView(selection: selection) {
             ForEach(shell.destinations.filter { !held.contains($0) && !(searchLast && $0 == .search) }, id: \.self) { destination in
                 destinationTab(destination, role: nil, shell: shell, screens: screens, host: host, held: held, sidebarOnly: sidebarOnly)
@@ -509,10 +533,31 @@ struct AppShell: View {
                 Tab(value: ShellTab.profile) {
                     tabPage(held.contains(shell.selected) ? shell.selected : first, shell: shell, screens: screens, host: host, tab: .profile, held: held)
                 } label: {
-                    profileTabLabel(selected: selection.wrappedValue == .profile)
+                    profileTabLabel(selected: selection.wrappedValue == .profile, offline: shell.offline)
                 }
                 .accessibilityIdentifier("nav.profile")
                 .accessibilityLabel(Text(T.shared.navigation.profileMenu(name: profileTitle)))
+                .accessibilityValue(Text(shell.offline ? T.shared.downloads.syncRuleOffline : ""))
+            }
+            #endif
+            #if os(tvOS)
+            // A TV has no mini-player: while music plays, a Now Playing tab, whose page opens Now Playing.
+            if music.state.state.railItem {
+                Tab(value: ShellTab.nowPlaying) {
+                    NowPlayingTabPage(music: music)
+                } label: {
+                    Text(T.shared.music.nowPlaying)
+                }
+                .accessibilityIdentifier("nav.nowPlaying")
+            }
+            // A TV has no cast bar: while this device casts, a Casting tab with the controls.
+            if app.cast.senderState.state.casting {
+                Tab(value: ShellTab.casting) {
+                    CastTabPage(cast: app.cast)
+                } label: {
+                    Text(T.shared.cast.title)
+                }
+                .accessibilityIdentifier("nav.casting")
             }
             #endif
             if searchLast {
@@ -522,26 +567,6 @@ struct AppShell: View {
             // iPad's sidebar alone: iPhone's bar leaves what it has no place for to the profile's tab.
             if let libraries, shell.destinations.contains(.libraries), UIDevice.current.userInterfaceIdiom == .pad {
                 librarySections(libraries.state.state, shell: shell, screens: screens, host: host)
-            }
-            #endif
-            #if os(tvOS)
-            // A TV has no mini-player: while music plays, a Now Playing tab, whose page opens Now Playing.
-            if music.state.state.railItem {
-                Tab(value: ShellTab.nowPlaying) {
-                    NowPlayingTabPage(music: music)
-                } label: {
-                    Label(T.shared.music.nowPlaying, systemImage: "waveform")
-                }
-                .accessibilityIdentifier("nav.nowPlaying")
-            }
-            // A TV has no cast bar: while this device casts, a Casting tab with the controls.
-            if app.cast.senderState.state.casting {
-                Tab(value: ShellTab.casting) {
-                    CastTabPage(cast: app.cast)
-                } label: {
-                    Label(T.shared.cast.title, systemImage: castSymbol(casting: true))
-                }
-                .accessibilityIdentifier("nav.casting")
             }
             #endif
         }
@@ -555,19 +580,20 @@ struct AppShell: View {
         // iPhone: Search's tab is the system's search field, docked in the bar; beside the vertical bar Search's page
         // holds it (`PageSearchField`).
         .modifier(TabBarSearch(app: app, selected: shell.selected == .search))
-        .task(id: app.userMenu.state.active?.avatarUrl) { await tabAvatar.load(app.userMenu.state.active?.avatarUrl) }
+        .task(id: app.userMenu.now.active?.avatarUrl) { await tabAvatar.load(app.userMenu.now.active?.avatarUrl) }
         .tint(sidebarShown ? Palette.onSurfaceVariant : Palette.primary)
-        // Made anew when the destinations change (online again, Explore turned on): the bar's buttons for tabs added
-        // to a shown tab view carry no accessibility identifiers.
-        .id(shell.destinations)
         #endif
         #if os(tvOS)
         .background(TabBarSelect { repick(shell, screens: screens) })
         #endif
+        // Made anew when the destinations change (offline, online again, Explore turned on): the bar's buttons for tabs
+        // added to a shown tab view carry no accessibility identifiers, and Apple TV's bar kept its selection by index,
+        // its pill behind no tab or behind another tab than the one shown.
+        .id(shell.destinations)
     }
 
-    /// A tab's screen (`tabScreen`) with what each tab's carries on iOS: the bar's placement, the bar's buttons'
-    /// identifiers (the profile tab's while there is one, `held`), the kept sidebar and the profile menu.
+    /// A tab's screen (`tabScreen`) with the bar's buttons' identifiers, and what each tab's carries on iOS: the bar's
+    /// placement, the profile tab's identifier while there is one (`held`), the kept sidebar and the profile menu.
     @available(iOS 18, *)
     private func tabPage(
         _ destination: TopLevelDestination, shell: ShellUiState, screens: [any Route], host: ShellTab?, tab: ShellTab,
@@ -582,7 +608,10 @@ struct AppShell: View {
             .keepsSidebarShown(app.appearance.state.alwaysKeepSidebarOpen, shown: sidebarShown)
             .modifier(profileMenu(held, shell: shell))
         #else
+        // Apple TV's bar made with its destinations already decided (a start or sign-in that knew them) came up with
+        // buttons without identifiers, as iPhone's did.
         return tabScreen(destination, shell: shell, screens: screens, host: host, tab: tab)
+            .tabBarIdentifiers(Dictionary(shell.destinations.map { ($0.label, $0.accessibilityId) }) { first, _ in first })
         #endif
     }
 
@@ -653,12 +682,15 @@ struct AppShell: View {
         Tab(value: ShellTab.destination(destination), role: role) {
             tabPage(destination, shell: shell, screens: screens, host: host, tab: .destination(destination), held: held)
         } label: {
+            #if os(tvOS)
+            if destination == .search {
+                Image(systemName: destination.systemImage).accessibilityLabel(destination.label)
+            } else {
+                Text(destination.label)
+            }
+            #else
             Label(destination.label, systemImage: destination.systemImage)
-                #if os(tvOS)
-                // One colour, which the focused tab's white turns dark: Live TV's `tv` draws its screen in a second
-                // layer otherwise, left white.
-                .symbolRenderingMode(.monochrome)
-                #endif
+            #endif
         }
         .accessibilityIdentifier(destination.accessibilityId)
         #if os(iOS)
@@ -671,7 +703,7 @@ struct AppShell: View {
     /// kept stack while another is, its root alone before it first shows. In iPad's sidebar the highlighted row's tab
     /// (`host`, `highlightedTab`) shows the shown stack instead, and the shown destination's own tab its root meanwhile.
     /// Each tab keeps its screens while another shows. One `RouteStack` throughout: a stand-in replaced by the stack as
-    /// the tab showed took Apple TV's focus from the tab bar into the screen. On iOS the offline or refused-account line
+    /// the tab showed took Apple TV's focus from the tab bar into the screen. On iOS the refused-account line
     /// (`ShellNoticeLine`) goes above the stack, which starts under it, its navigation bar and its screens' header rows
     /// too: as an inset of the tab view (or of the stack) it drew over them (iPad's navigation bar kept its line under it).
     /// The shown tab's stack holds the shell's toasts.

@@ -6,21 +6,21 @@ import com.edde746.plezy.model.MediaLibrary
 import com.edde746.plezy.settings.AppSettings
 import com.edde746.plezy.settings.TrackerLibraryFilterMode
 import com.edde746.plezy.strings.T
-import com.edde746.plezy.trackers.DeviceCodeGrant
-import com.edde746.plezy.trackers.DevicePoll
+import dev.edde746.trackers.DeviceCodeGrant
+import dev.edde746.trackers.DevicePoll
 import com.edde746.plezy.trackers.FAR_FUTURE
 import com.edde746.plezy.trackers.FakeDeviceCode
 import com.edde746.plezy.trackers.FakeRelay
 import com.edde746.plezy.trackers.FakeRelaySignIn
-import com.edde746.plezy.trackers.RelayResult
+import dev.edde746.trackers.RelayResult
 import com.edde746.plezy.trackers.TrackerFixture
-import com.edde746.plezy.trackers.TrackerService
-import com.edde746.plezy.trackers.TrackerService.ANILIST
-import com.edde746.plezy.trackers.TrackerService.MDBLIST
-import com.edde746.plezy.trackers.TrackerService.MYANIMELIST
-import com.edde746.plezy.trackers.TrackerService.SIMKL
-import com.edde746.plezy.trackers.TrackerService.TRAKT
-import com.edde746.plezy.trackers.TrackerSession
+import dev.edde746.trackers.TrackerService
+import dev.edde746.trackers.TrackerService.Companion.ANILIST
+import dev.edde746.trackers.TrackerService.Companion.MDBLIST
+import dev.edde746.trackers.TrackerService.Companion.MYANIMELIST
+import dev.edde746.trackers.TrackerService.Companion.SIMKL
+import dev.edde746.trackers.TrackerService.Companion.TRAKT
+import dev.edde746.trackers.TrackerSession
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.TestScope
@@ -254,8 +254,8 @@ class TrackerServicesStoreTest {
         val whitelist = TrackerLibraryFilterMode.WHITELIST
         assertEquals(T.services.libraryFilter.subtitleAllSyncing, TrackerServicesStore.filterValue(blacklist, emptyList()))
         assertEquals(T.services.libraryFilter.subtitleNoneSyncing, TrackerServicesStore.filterValue(whitelist, emptyList()))
-        assertEquals(T.services.libraryFilter.subtitleBlocked("2"), TrackerServicesStore.filterValue(blacklist, listOf("a", "b", "a")))
-        assertEquals(T.services.libraryFilter.subtitleAllowed("1"), TrackerServicesStore.filterValue(whitelist, listOf("a")))
+        assertEquals(T.services.libraryFilter.subtitleBlocked(2), TrackerServicesStore.filterValue(blacklist, listOf("a", "b", "a")))
+        assertEquals(T.services.libraryFilter.subtitleAllowed(1), TrackerServicesStore.filterValue(whitelist, listOf("a")))
     }
 
     private fun library(id: String, server: String?, serverName: String? = null) =

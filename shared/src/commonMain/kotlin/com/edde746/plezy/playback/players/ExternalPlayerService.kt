@@ -2,26 +2,30 @@ package com.edde746.plezy.playback.players
 
 import com.edde746.plezy.backend.MediaBackend
 import com.edde746.plezy.backend.SubtitleSidecar
+import com.edde746.plezy.data.settings.DeviceSetting
 import com.edde746.plezy.data.settings.DeviceSettingsRepository
 import com.edde746.plezy.log.Log
 import com.edde746.plezy.log.UrlTokens
+import com.edde746.plezy.model.BackendKind
 import com.edde746.plezy.model.MediaItem
 import com.edde746.plezy.model.MediaKind
+import com.edde746.plezy.model.MediaPart
 import com.edde746.plezy.model.MediaPartTimeline
 import com.edde746.plezy.net.UriComponent
 import com.edde746.plezy.settings.AppSettings
 import com.edde746.plezy.settings.ExternalPlayerChoice
 import com.edde746.plezy.strings.T
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
 import kotlin.math.abs
 import kotlin.math.roundToLong
 import kotlin.time.Clock
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
 
 /**
@@ -30,6 +34,7 @@ import kotlin.time.Duration.Companion.milliseconds
  * part of an item stacked across files), null when unknown. [completed]: the player says it played to the end.
  * [error]: it says playback failed; nothing should be reported then.
  */
+@Serializable
 data class ExternalPlaybackResult(
     val positionMs: Long?,
     val durationMs: Long?,
@@ -49,6 +54,36 @@ data class ExternalPlaybackEnded(
     val partTimeline: MediaPartTimeline?,
     val result: ExternalPlaybackResult,
 )
+
+/**
+ * The launch awaiting its player's result, as it is persisted ([DeviceSetting.PendingExternalPlayerLaunch]) so the result is
+ * still reported when the app's process was killed while the player played: the launch's [id] (an x-callback
+ * session's), the [playerId], the item ([itemId] on [serverId], its [backend] id, [kind] id and [durationMs]), the
+ * [mediaSourceId], an item stacked across files' [parts] (their ids and durations) with the handed-over [currentPart],
+ * when it was launched ([launchedAtMs], epoch milliseconds) and as which profile ([profileId]; null in a launch
+ * persisted before profiles were: whichever is active), and once it came, the player's [result], kept until it is
+ * recorded.
+ */
+@Serializable
+data class PendingExternalLaunch(
+    val id: String,
+    val playerId: String,
+    val itemId: String,
+    val serverId: String?,
+    val backend: String,
+    val kind: String,
+    val durationMs: Long?,
+    val mediaSourceId: String?,
+    val parts: List<PendingExternalPart> = emptyList(),
+    val currentPart: Int = 0,
+    val launchedAtMs: Long,
+    val result: ExternalPlaybackResult? = null,
+    val profileId: String? = null,
+)
+
+/** One file of a [PendingExternalLaunch]'s item stacked across files. */
+@Serializable
+data class PendingExternalPart(val id: String, val durationMs: Long)
 
 /** A subtitle handed to an Android player: its URL or a local path, its [name], [enabled] the one to show. */
 data class ExternalPlayerSubtitle(val uri: String, val name: String?, val enabled: Boolean) {
@@ -94,6 +129,12 @@ interface ExternalPlayerLauncher {
      * thread. Never logs the URL.
      */
     suspend fun launch(launch: ExternalPlayerLaunch, ended: (ExternalPlaybackResult) -> Unit): ExternalLaunchStatus
+
+    /**
+     * Hands [handler] each result that comes back with no [launch] callback waiting, from the main thread: a launch an
+     * earlier process made, which was killed while the player played (Android restores the activity's result).
+     */
+    fun onUnclaimedResult(handler: (ExternalPlaybackResult) -> Unit) {}
 }
 
 /** How [ExternalPlayerService.launch] went. */
@@ -106,27 +147,47 @@ sealed interface ExternalLaunchOutcome {
 
 /**
  * Plays items in the external player of `selected_external_player` ([AppSettings.selectedExternalPlayer]) through the
- * platform's [launcher], and reports where each launch's player stopped on [ended]. One per running app.
+ * platform's [launcher], and hands where each launch's player stopped to [record]. One per running app.
  *
  * Off Android, players launched through x-callback-url ([KnownPlayers.launchesWithCallback]) get return links
  * `plezy://external-player/{success|cancel|error}/<session>`; the app hands every link it is opened with to
  * [handleCallbackUrl]. Only the latest launch can call back: a new launch replaces it, and each link is used once.
+ *
+ * Each launch that reports back is persisted ([PendingExternalLaunch]) until its result is recorded, the result kept
+ * with it meanwhile: a process killed before recording it (while it waits for its server) leaves it to the next start
+ * to record. A result that finds no launch in memory (the process was killed while the player played) is reported for
+ * the persisted one, launched in the last [PENDING_LIFETIME], with the item fetched again from its server ([backends],
+ * by the item's server id, which may wait for the server to come online; the persisted fields alone without one, a
+ * download's).
+ *
+ * A result is reported as the profile active at its launch ([activeProfileId]): with another one active now, through
+ * the server [backends] gives once that profile is active again.
  */
 class ExternalPlayerService(
     private val launcher: ExternalPlayerLauncher,
     private val settings: DeviceSettingsRepository,
+    private val scope: CoroutineScope,
+    private val activeProfileId: () -> String?,
+    private val backends: suspend (serverId: String, profileId: String?) -> MediaBackend?,
+    private val record: suspend (ExternalPlaybackEnded) -> Unit,
     private val clock: Clock = Clock.System,
 ) {
     val platform: ExternalPlayerPlatform get() = launcher.platform
 
-    private val mutableEnded = MutableSharedFlow<ExternalPlaybackEnded>(extraBufferCapacity = 16)
-
-    /** Each launch's result, once its player reported it. */
-    val ended: SharedFlow<ExternalPlaybackEnded> = mutableEnded.asSharedFlow()
-
     private val detection = Mutex()
     private var detected: List<KnownPlayer>? = null
     private var callbackSession: CallbackSession? = null
+
+    init {
+        launcher.onUnclaimedResult { result -> scope.launch { reportPersisted(null, result) } }
+        // A result an earlier process got but didn't get to record.
+        scope.launch {
+            val launch = settings.value(DeviceSetting.PendingExternalPlayerLaunch)
+            val result = launch?.result ?: return@launch
+            Log.i(TAG) { "recording launch ${launch.id}, whose result an earlier process got" }
+            recordPersisted(launch, result)
+        }
+    }
 
     /**
      * The known players offered here and found installed ([KnownPlayers.detect]), detected once per process: a player
@@ -138,8 +199,9 @@ class ExternalPlayerService(
 
     /**
      * Plays [item] in the selected external player: a download's file [videoUrl] (with the [downloadedSubtitles] saved
-     * beside it, handed to Android players), or else the stream [backend] resolves for it. The player starts at the
-     * resume point, on the handed-over file's clock for an item stacked across files.
+     * beside it, handed to Android players, and for one file of several the [videoTimeline] placing it on the item), or
+     * else the stream [backend] resolves for it. The player starts at the resume point, on the handed-over file's clock
+     * for an item stacked across files.
      */
     suspend fun launch(
         item: MediaItem,
@@ -148,6 +210,7 @@ class ExternalPlayerService(
         mediaSourceId: String? = null,
         videoUrl: String? = null,
         downloadedSubtitles: List<SubtitleSidecar> = emptyList(),
+        videoTimeline: MediaPartTimeline? = null,
     ): ExternalLaunchOutcome {
         try {
             val resume = item.viewOffsetMs?.takeIf { it > 0 }?.milliseconds
@@ -157,8 +220,7 @@ class ExternalPlayerService(
             if (videoUrl != null) {
                 url = videoUrl
                 subtitles = downloadedSubtitles
-                // A download is handed over as its first file.
-                partTimeline = item.mediaVersions?.getOrNull(mediaIndex)?.let { MediaPartTimeline.fromParts(it.parts) }
+                partTimeline = videoTimeline
             } else if (backend != null) {
                 val target = backend.resolveExternalPlayback(item, mediaIndex, mediaSourceId, resume)
                 if (target == null || target.url.isEmpty()) return ExternalLaunchOutcome.NotLaunched(T.messages.fileInfoNotAvailable)
@@ -184,7 +246,11 @@ class ExternalPlayerService(
                     packages = if (choice.id == KnownPlayers.SYSTEM_DEFAULT_ID) emptyList() else KnownPlayers.androidPackageCandidates(choice),
                     subtitles = subtitles.mapNotNull(::subtitleArgument),
                 )
-                val status = launcher.launch(launch) { result -> report(ExternalPlaybackEnded(item, backend, mediaSourceId, partTimeline, result)) }
+                val id = launchId()
+                val profileId = activeProfileId()
+                persist(id, choice.id, item, mediaSourceId, partTimeline)
+                val status = launcher.launch(launch) { result -> report(id, profileId, ExternalPlaybackEnded(item, backend, mediaSourceId, partTimeline, result)) }
+                if (status != ExternalLaunchStatus.LAUNCHED) forget(id)
                 return when (status) {
                     ExternalLaunchStatus.LAUNCHED -> ExternalLaunchOutcome.Launched
                     ExternalLaunchStatus.NOT_INSTALLED -> ExternalLaunchOutcome.NotLaunched(T.externalPlayer.appNotInstalled(name))
@@ -194,6 +260,7 @@ class ExternalPlayerService(
 
             val status = if (!choice.isCustom && KnownPlayers.launchesWithCallback(choice.id, platform)) {
                 val session = beginCallbackSession(choice.id, item, backend, mediaSourceId, partTimeline)
+                persist(session, choice.id, item, mediaSourceId, partTimeline)
                 val options = ExternalPlayerLaunchOptions(
                     startPositionMs = start?.inWholeMilliseconds,
                     returnLinks = returnLinks(session),
@@ -205,7 +272,10 @@ class ExternalPlayerService(
                 val attempts = KnownPlayers.attempts(choice, platform, url, launcher.probe.environment, callbackUrl = playUri)
                 launcher.launch(ExternalPlayerLaunch(url, attempts = attempts)) {}.also { status ->
                     callbackLog { "launch returned $status" }
-                    if (status != ExternalLaunchStatus.LAUNCHED && callbackSession?.id == session) callbackSession = null
+                    if (status != ExternalLaunchStatus.LAUNCHED) {
+                        if (callbackSession?.id == session) callbackSession = null
+                        forget(session)
+                    }
                 }
             } else {
                 launcher.launch(ExternalPlayerLaunch(url, attempts = KnownPlayers.attempts(choice, platform, url, launcher.probe.environment))) {}
@@ -231,11 +301,82 @@ class ExternalPlayerService(
         mediaSourceId: String? = null,
         partTimeline: MediaPartTimeline? = null,
     ): String {
-        val now = clock.now()
-        val micros = now.epochSeconds * 1_000_000 + now.nanosecondsOfSecond / 1_000
-        val id = micros.toString(36)
-        callbackSession = CallbackSession(id, playerId, item, backend, mediaSourceId, partTimeline)
+        val id = launchId()
+        callbackSession = CallbackSession(id, playerId, item, backend, mediaSourceId, partTimeline, activeProfileId())
         return id
+    }
+
+    /** A launch's id: base 36 microseconds since the epoch. */
+    private fun launchId(): String {
+        val now = clock.now()
+        return (now.epochSeconds * 1_000_000 + now.nanosecondsOfSecond / 1_000).toString(36)
+    }
+
+    private suspend fun persist(id: String, playerId: String, item: MediaItem, mediaSourceId: String?, partTimeline: MediaPartTimeline?) {
+        val parts = partTimeline?.parts?.map { PendingExternalPart(it.partId, it.duration.inWholeMilliseconds) }.orEmpty()
+        val launch = PendingExternalLaunch(
+            id, playerId, item.id, item.serverId, item.backend.id, item.kind.id, item.durationMs, mediaSourceId, parts,
+            partTimeline?.currentIndex ?: 0, clock.now().toEpochMilliseconds(), profileId = activeProfileId(),
+        )
+        settings.set(DeviceSetting.PendingExternalPlayerLaunch, launch)
+    }
+
+    /** Drops the persisted launch [id], unless a newer one replaced it. */
+    private suspend fun forget(id: String) {
+        settings.update(DeviceSetting.PendingExternalPlayerLaunch) { if (it?.id == id) null else it }
+    }
+
+    /**
+     * Reports [result] for the persisted launch: [id]'s, or for [id] null whichever is persisted, while it awaits its
+     * result. Returns whether there was one (launched in the last [PENDING_LIFETIME]); the result is kept with it, and
+     * the report follows once its server is known.
+     */
+    private suspend fun reportPersisted(id: String?, result: (PendingExternalLaunch) -> ExternalPlaybackResult): Boolean {
+        val launch = settings.value(DeviceSetting.PendingExternalPlayerLaunch)
+        if (launch == null || (id != null && launch.id != id) || launch.result != null) {
+            Log.w(TAG) { "a result came for launch $id, but ${launch?.id} is persisted (its result ${launch?.result}); ignoring" }
+            return false
+        }
+        if (clock.now().toEpochMilliseconds() - launch.launchedAtMs > PENDING_LIFETIME.inWholeMilliseconds) {
+            forget(launch.id)
+            Log.w(TAG) { "a result came for launch ${launch.id}, launched over $PENDING_LIFETIME ago; ignoring" }
+            return false
+        }
+        val ended = result(launch)
+        settings.set(DeviceSetting.PendingExternalPlayerLaunch, launch.copy(result = ended))
+        Log.i(TAG) { "reporting launch ${launch.id} after a restart" }
+        scope.launch { recordPersisted(launch, ended) }
+        return true
+    }
+
+    /** Records the persisted [launch]'s [result] ([restoredEnded]), then drops the launch. */
+    private suspend fun recordPersisted(launch: PendingExternalLaunch, result: ExternalPlaybackResult) {
+        record(restoredEnded(launch, result))
+        forget(launch.id)
+    }
+
+    private suspend fun reportPersisted(id: String?, result: ExternalPlaybackResult): Boolean = reportPersisted(id) { result }
+
+    /** [launch]'s [result] with its item fetched again from its server, or as persisted without one. */
+    private suspend fun restoredEnded(launch: PendingExternalLaunch, result: ExternalPlaybackResult): ExternalPlaybackEnded {
+        val backend = launch.serverId?.let { backends(it, launch.profileId) }
+        val fetched = try {
+            backend?.fetchItem(launch.itemId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, e) { "fetching ${launch.itemId} to report its external playback failed; reporting what was persisted" }
+            null
+        }
+        val item = fetched ?: MediaItem(
+            id = launch.itemId,
+            backend = BackendKind.entries.first { it.id == launch.backend },
+            kind = MediaKind.fromString(launch.kind),
+            durationMs = launch.durationMs,
+            serverId = launch.serverId,
+        )
+        val partTimeline = MediaPartTimeline.fromParts(launch.parts.map { MediaPart(id = it.id, durationMs = it.durationMs) }, launch.currentPart)
+        return ExternalPlaybackEnded(item, backend, launch.mediaSourceId, partTimeline, result)
     }
 
     /**
@@ -243,7 +384,7 @@ class ExternalPlayerService(
      * opens when playback ends, and reports what it says on [ended]. Returns whether the link belonged to the pending
      * launch; anything else is ignored.
      */
-    fun handleCallbackUrl(url: String): Boolean {
+    suspend fun handleCallbackUrl(url: String): Boolean {
         callbackLog { "received: ${redactTokens(url)}" }
         val link = AppLink.parse(url)
         if (link == null || link.scheme != SCHEME || link.host != RETURN_HOST || link.segments.size < 2) {
@@ -252,34 +393,47 @@ class ExternalPlayerService(
         }
         val session = callbackSession
         if (session == null || session.id != link.segments[1]) {
-            callbackLog { "session ${link.segments[1]} does not match pending ${session?.id}; ignoring" }
-            return false
+            callbackLog { "session ${link.segments[1]} is not pending in memory (${session?.id}); trying the persisted launch" }
+            return reportPersisted(link.segments[1]) { launch -> callbackResult(link, launch.playerId, launch.durationMs) }
         }
         callbackSession = null
+        val result = callbackResult(link, session.playerId, session.item.durationMs)
+        report(session.id, session.profileId, ExternalPlaybackEnded(session.item, session.backend, session.mediaSourceId, session.partTimeline, result))
+        return true
+    }
 
+    private fun callbackResult(link: AppLink, playerId: String, itemDurationMs: Long?): ExternalPlaybackResult {
         val reportedDuration = callbackNumber(link.query["duration"])
-        val msPerUnit = msPerUnit(reportedDuration, session.item.durationMs)
+        val msPerUnit = msPerUnit(reportedDuration, itemDurationMs)
         val durationMs = reportedDuration?.let { (it * msPerUnit).roundToLong() }
         val positionMs = callbackNumber(link.query["position"])?.let { (it * msPerUnit).roundToLong() }
         // A reported position always wins. Without one, success means the video finished only for players that call it
         // on completion (not VLC, which calls it on every stop).
-        val successMeansFinished = KnownPlayers.xCallbackPlayer(session.playerId)?.successMeansFinished ?: true
+        val successMeansFinished = KnownPlayers.xCallbackPlayer(playerId)?.successMeansFinished ?: true
         val result = when (link.segments[0]) {
             SUCCESS -> ExternalPlaybackResult(positionMs, durationMs, completed = positionMs == null && successMeansFinished)
             CANCEL -> ExternalPlaybackResult(positionMs, durationMs)
             else -> ExternalPlaybackResult(null, null, error = true)
         }
         callbackLog {
-            "result ${link.segments[0]} from ${session.playerId}: position=${link.query["position"]} duration=${link.query["duration"]} " +
-                "-> msPerUnit $msPerUnit, $result (item durationMs ${session.item.durationMs})"
+            "result ${link.segments[0]} from $playerId: position=${link.query["position"]} duration=${link.query["duration"]} " +
+                "-> msPerUnit $msPerUnit, $result (item durationMs $itemDurationMs)"
         }
-        report(ExternalPlaybackEnded(session.item, session.backend, session.mediaSourceId, session.partTimeline, result))
-        return true
+        return result
     }
 
-    private fun report(ended: ExternalPlaybackEnded) {
+    /**
+     * Records [ended], launch [id]'s result, kept with the persisted launch until it is recorded. With another profile
+     * than the launch's [profileId] active now, it goes through that profile's server.
+     */
+    private fun report(id: String, profileId: String?, ended: ExternalPlaybackEnded) {
         Log.i(TAG) { "${ended.item.id} ended in the external player: ${ended.result}" }
-        if (!mutableEnded.tryEmit(ended)) Log.w(TAG) { "an external player's result for ${ended.item.id} was dropped" }
+        scope.launch {
+            settings.update(DeviceSetting.PendingExternalPlayerLaunch) { if (it?.id == id) it.copy(result = ended.result) else it }
+            val switched = profileId != null && profileId != activeProfileId()
+            record(if (switched) ended.copy(backend = ended.item.serverId?.let { backends(it, profileId) }) else ended)
+            forget(id)
+        }
     }
 
     private class CallbackSession(
@@ -289,6 +443,7 @@ class ExternalPlayerService(
         val backend: MediaBackend?,
         val mediaSourceId: String?,
         val partTimeline: MediaPartTimeline?,
+        val profileId: String?,
     )
 
     companion object {
@@ -302,6 +457,9 @@ class ExternalPlayerService(
         private const val CANCEL = "cancel"
         private const val ERROR = "error"
         private const val TAG = "ExternalPlayers"
+
+        /** How long a persisted launch waits for its result. */
+        val PENDING_LIFETIME = 24.hours
 
         /** The return links of callback session [session]: in the path, since players append their own query. */
         fun returnLinks(session: String): ExternalPlayerReturnLinks {

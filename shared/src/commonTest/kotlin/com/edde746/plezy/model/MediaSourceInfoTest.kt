@@ -1,6 +1,6 @@
 package com.edde746.plezy.model
 
-import com.edde746.plezy.playback.ChapterMarkerClassifier
+import dev.edde746.mpv.engine.ChapterMarkerClassifier
 import com.edde746.plezy.strings.T
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -18,44 +18,6 @@ class MediaSourceInfoTest {
     @BeforeTest
     fun english() {
         T.locale = "en"
-    }
-
-    // MediaChapter traversal
-
-    private val chapters = listOf(
-        MediaChapter(id = 1, startTimeOffset = 0, title = "One"),
-        MediaChapter(id = 2, startTimeOffset = 10000, title = "Two"),
-        MediaChapter(id = 3, startTimeOffset = 20000, title = "Three"),
-    )
-
-    @Test
-    fun forwardTraversalUsesTheFirstStrictlyLaterChapter() {
-        assertEquals(1, MediaChapter.seekTargetIndex(9999.milliseconds, chapters, forward = true))
-        assertEquals(2, MediaChapter.seekTargetIndex(10000.milliseconds, chapters, forward = true))
-        assertNull(MediaChapter.seekTargetIndex(20000.milliseconds, chapters, forward = true))
-    }
-
-    @Test
-    fun previousTraversalPreservesTheStrictThreeSecondRestartThreshold() {
-        assertEquals(0, MediaChapter.seekTargetIndex(13000.milliseconds, chapters, forward = false))
-        assertEquals(1, MediaChapter.seekTargetIndex(13001.milliseconds, chapters, forward = false))
-        assertNull(MediaChapter.seekTargetIndex(3000.milliseconds, chapters, forward = false))
-    }
-
-    @Test
-    fun handlesEmptyChaptersAndNullStarts() {
-        assertNull(MediaChapter.seekTargetIndex(Duration.ZERO, emptyList(), forward = true))
-        val missingStart = listOf(MediaChapter(id = 1), MediaChapter(id = 2, startTimeOffset = 5000))
-        assertEquals(1, MediaChapter.seekTargetIndex(Duration.ZERO, missingStart, forward = true))
-        assertEquals(0, MediaChapter.seekTargetIndex(3001.milliseconds, missingStart, forward = false))
-    }
-
-    @Test
-    fun indexAtPositionUsesStartInclusiveAndEndExclusiveRanges() {
-        assertEquals(0, MediaChapter.indexAtPosition(Duration.ZERO, chapters))
-        assertEquals(0, MediaChapter.indexAtPosition(9999.milliseconds, chapters))
-        assertEquals(1, MediaChapter.indexAtPosition(10000.milliseconds, chapters))
-        assertEquals(2, MediaChapter.indexAtPosition(1.hours, chapters))
     }
 
     // MediaSubtitleTrack label

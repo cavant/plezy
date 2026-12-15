@@ -9,6 +9,7 @@ import com.edde746.plezy.model.MediaPlaylist
 import com.edde746.plezy.model.ServerId
 import com.edde746.plezy.music.InstantMixOutcome
 import com.edde746.plezy.music.MusicPlayContext
+import com.edde746.plezy.music.MusicPendingPlay
 import com.edde746.plezy.music.MusicPlayContextKind
 import com.edde746.plezy.music.MusicPlayback
 import com.edde746.plezy.music.MusicPlaybackStatus
@@ -92,12 +93,20 @@ class FakeMusicPlayback : MusicPlayback {
         state.value = MusicState()
     }
 
-    override fun beginPlayIntent(): Int = ++intent
+    override fun beginPlayIntent(pending: MusicPendingPlay?): Int {
+        state.value = state.value.copy(pending = pending)
+        return ++intent
+    }
+
     override fun isPlayIntentCurrent(intent: Int): Boolean = intent == this.intent
+
+    override fun endPlayIntent(intent: Int) {
+        if (isPlayIntentCurrent(intent)) state.value = state.value.copy(pending = null)
+    }
 
     override suspend fun playFromList(
         tracks: List<MediaItem>,
-        startTrack: MediaItem?,
+        startIndex: Int?,
         playContext: MusicPlayContext,
         shuffle: Boolean,
         initialPosition: Duration?,
@@ -105,10 +114,10 @@ class FakeMusicPlayback : MusicPlayback {
     ) {
         beginPlayIntent()
         if (tracks.isEmpty()) return
-        played += Triple(tracks.map { it.id }, startTrack?.id, playContext)
+        played += Triple(tracks.map { it.id }, startIndex?.let { tracks[it].id }, playContext)
         offlinePlays += offline
         if (shuffle) shuffledPlays++
-        playing(startTrack ?: tracks.first(), playContext, tracks)
+        playing(tracks[startIndex ?: 0], playContext, tracks, startIndex ?: 0)
     }
 
     override suspend fun playInstantMix(seed: MediaItem): InstantMixOutcome {

@@ -16,6 +16,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -24,9 +26,22 @@ import kotlin.test.assertTrue
 
 class PlaylistDetailStoreTest {
     private val server = PlaylistBackend()
-    private val plays = mutableListOf<Pair<Boolean, String?>>()
+    private val plays = mutableListOf<Pair<Boolean, Int?>>()
     private val messages = mutableListOf<Pair<String, Boolean>>()
     private var deletedThenBack = 0
+
+    /** A playlist with entries never shows as an empty one: its first rows come in the state that ends the loading. */
+    @Test
+    fun theFirstRowsComeWithTheEndOfLoading() = runTest {
+        server.entries = entries(3)
+        val store = store()
+        val seen = mutableListOf<PlaylistDetailState>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { store.state.collect { seen += it } }
+        advanceUntilIdle()
+
+        assertEquals(3, store.state.value.rows.size)
+        assertEquals(emptyList(), seen.filter { it.empty }, "an unloaded playlist showed as empty")
+    }
 
     @Test
     fun loadsContinuationPagesAfterTheFirstPage() = runTest {
@@ -72,7 +87,7 @@ class PlaylistDetailStoreTest {
         store.playFrom(2)
 
         assertEquals(3, store.state.value.rows.size)
-        assertEquals(listOf<Pair<Boolean, String?>>(false to "e-3"), plays)
+        assertEquals(listOf<Pair<Boolean, Int?>>(false to 2), plays)
     }
 
     @Test
@@ -86,6 +101,40 @@ class PlaylistDetailStoreTest {
 
         assertEquals(listOf("e-2", "e-3", "e-1", "e-4"), ids(store))
         assertEquals(listOf<Triple<String, Int, String?>>(Triple("e-1", 2, "e-3")), server.moves)
+    }
+
+    @Test
+    fun aMoveMadeJustBeforeLeavingTheScreenStillReachesTheServer() = runTest {
+        server.entries = entries(3)
+        val answer = CompletableDeferred<Boolean>()
+        server.moveAnswer = { answer.await() }
+        val store = store()
+        advanceUntilIdle()
+
+        store.move(0, 2)
+        runCurrent()
+        store.close()
+        answer.complete(true)
+        advanceUntilIdle()
+
+        assertEquals(listOf("e-2", "e-3", "e-1"), server.entries.map { it.id })
+    }
+
+    @Test
+    fun aRemovalRefusedAfterLeavingTheScreenStillSaysSo() = runTest {
+        server.entries = entries(3)
+        val answer = CompletableDeferred<Boolean>()
+        server.removeAnswer = { answer.await() }
+        val store = store()
+        advanceUntilIdle()
+
+        store.remove(0)
+        runCurrent()
+        store.close()
+        answer.complete(false)
+        advanceUntilIdle()
+
+        assertEquals(listOf(T.playlists.errorRemoving to true), messages)
     }
 
     @Test
@@ -267,7 +316,7 @@ class PlaylistDetailStoreTest {
         client = server,
         playlistId = "pl-1",
         cardOptions = { CardOptions() },
-        play = { _, shuffle, start -> plays += shuffle to start?.id },
+        play = { _, shuffle, startIndex -> plays += shuffle to startIndex },
         delete = { _, onDeleted -> onDeleted() },
         openMenu = { },
         back = { deletedThenBack++ },
