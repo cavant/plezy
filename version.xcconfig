@@ -18,5 +18,5 @@
 // Plain `KEY = value` lines only (`KEY =` for an empty value): Gradle (settings.gradle.kts) and the workflow read this
 // file too.
 MARKETING_VERSION = 3.0.0
-CURRENT_PROJECT_VERSION = 208
-VERSION_PRERELEASE = beta.9
+CURRENT_PROJECT_VERSION = 209
+VERSION_PRERELEASE = beta.10
